@@ -1,6 +1,6 @@
 // 現地の書類の画面を端末に覚える(電波が無くても開けるように)。中身(案件・署名)はここに入れない
-const V = 'genchi-4'; // 画面を直したら上げる(端末の覚えを入れ替えるため)
-const FILES = ['./', './index.html', './config.js?v=4', './app.js?v=4', './app.css?v=4'];
+const V = 'genchi-5'; // 画面を直したら上げる(端末の覚えを入れ替えるため)
+const FILES = ['./', './index.html', './config.js?v=5', './app.js?v=5', './app.css?v=5'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });

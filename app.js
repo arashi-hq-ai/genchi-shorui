@@ -723,7 +723,10 @@ function okParts() {
   const t = td && !td.queued && td.x && td.x.mode === 'paid' && td.x.stage === 'agreed' ? td : null;
   const k = kd_ && !kd_.queued && kd_.x && kd_.x.mode === 'buy' && kd_.x.stage === 'ready' && MONEY.kaitori.ready(kd_.x) ? kd_ : null;
   const T = t ? MONEY.tsuika.total(t.x) : 0, K = k ? kaitoriTotalOf(k.x) : 0;
-  return { t: t, k: k, T: T, K: K, net: T - K, off: Math.min(T, K) };
+  // お会計のあとで、もう現金を受け渡した追加・買取を「直す」(訂正)時は、差の現金を画面ではまだ扱わない(全額をもう一度受け渡す間違いを防ぐ)
+  const paidBefore = doc => { const r = recOf(doc); return r && (r.mode === 'paid' || r.mode === 'buy'); };
+  const blockFix = !!((t && t.fix && paidBefore('tsuika')) || (k && k.fix && paidBefore('kaitori')));
+  return { t: t, k: k, T: T, K: K, net: T - K, off: Math.min(T, K), blockFix: blockFix };
 }
 const consentText = (K, off) => '買取代金 ' + yen(K) + (off < K ? ' のうち ' + yen(off) : '') + ' を、株式会社AiCONの追加工事代に充てることに同意します。';
 function openOkaikei() {
@@ -739,6 +742,12 @@ function renderOkaikei() {
   // お客様に見せたあとで追加・買取の中身が変わった → 施工者の画面からやり直す
   if (d.stage === 'cust' && x.snap && (x.snap.T !== p.T || x.snap.K !== p.K)) { d.stage = 'staff'; d.sign = ''; d.strokes = []; x.shown = false; x.pen = false; saveDraft('okaikei', d); toast('追加か買取の中身が変わったので、お会計をやり直します'); }
   const units = k ? k.x.units.length : 0;
+  if (p.blockFix) {
+    app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button></div><h1 class="title">お会計</h1>
+      <div class="card warn"><p><b>お会計のあとで、追加か買取の中身を直しています。</b></p><p>前の書類で、お金はもう受け渡してあります。差の現金の受け渡しは、画面ではまだ受けません。カスタマーへ電話してください。</p></div>
+      <div class="btns"><button class="btn ghost" data-act="okdropfix">直すのをやめる(前の書類のまま)</button></div></div>` + foot('', 'カスタマーへ電話してください', false);
+    return;
+  }
   if (d.stage !== 'cust') {
     const rowT = t ? `<tr><th>受け取る</th><td>追加の工事代<span class="company">株式会社AiCON</span></td><td class="amount">${k && p.net < 0 ? '− ' : ''}${yen(p.T)}</td></tr>` : '';
     const rowK = k ? `<tr><th>渡す</th><td>買取 ${units}台<span class="company">株式会社AR</span></td><td class="amount">${t && p.net >= 0 ? '− ' : ''}${yen(p.K)}</td></tr>` : '';
@@ -863,6 +872,7 @@ document.addEventListener('click', e => {
   if (a === 'okback') { d.stage = 'staff'; saveDraft('okaikei', d); render(); return; }
   if (a === 'okhelp') { d.x.help = d.x.help === b.dataset.v ? '' : b.dataset.v; saveDraft('okaikei', d); return render(); }
   if (a === 'oksend') return okSubmit();
+  if (a === 'okdropfix') { if (!confirm('直した中身を消して、前の書類のままにしますか')) return; ['tsuika', 'kaitori'].forEach(z => { const x = getDraft(z); if (x && x.fix && !x.queued) ls.del(kd(z)); }); ls.del(kd('okaikei')); view = 'docs'; return render(); }
   if (a === 'back') { view = 'docs'; return render(); }
   if (a === 'flush') return flush();
   if (a === 'ok' || a === 'ng') { const it = d.items[+b.dataset.i], v = a === 'ok'; if (it.ok !== v) clearSign(d); it.ok = v; if (v) it.why = ''; saveDraft('check', d); render(); if (!v) { const w = document.querySelector(`input.why[data-i="${b.dataset.i}"]`); w && w.focus(); } return; }
