@@ -255,7 +255,7 @@ function renderJuryo() {
   document.querySelectorAll('input.mdl').forEach(el => { el.oninput = e => { d.models[+el.dataset.i][el.dataset.k] = e.target.value; saveDraft('juryo', d); refreshFoot(); }; });
 }
 // 署名のあとに中身を変えたら、署名はやり直し(増えても減っても)
-function clearSign(d) { if (d.sign || d.strokes.length) { d.sign = ''; d.strokes = []; d.signedAt = ''; toast('中身を変えたので、署名はもう一度もらってください'); } }
+function clearSign(d) { if (d.sign || d.strokes.length) { d.sign = ''; d.strokes = []; d.signedAt = ''; d.signAspect = 0; toast('中身を変えたので、署名はもう一度もらってください'); } }
 
 // お客様に見せる画面
 function renderCust() {
@@ -275,8 +275,9 @@ function renderCust() {
       : `<div class="mail">${d.editMail || !d.email ? `<input id="mail" type="email" inputmode="email" autocomplete="off" placeholder="メールアドレス" value="${esc(d.email)}">` : `<b>${esc(d.email)}</b><button class="link" data-act="mailedit">直す</button>`}</div>
          <p class="small muted">まちがいが無いか、ご確認ください。</p>${d.email ? '' : '<button class="link" data-act="nomail">メールが無い方</button>'}`}
     </section>
-    <section class="sec"><h2 class="h2">ご署名いただく方</h2><div class="chips">${['ご本人', 'ご家族', '管理会社・オーナーの方', 'その他'].map(s => `<button data-act="signer" data-v="${s}" class="${d.signer === s ? 'sel' : ''}">${s}</button>`).join('')}</div>
-      ${d.signer === 'その他' ? `<input id="sname" placeholder="ご関係(例 ご親戚・お勤め先の方)" value="${esc(d.signerName || '')}">` : ''}
+    <section class="sec"><h2 class="h2">ご署名いただく方</h2><div class="chips">${['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'].map(s => `<button data-act="signer" data-v="${s}" class="${d.signer === s ? 'sel' : ''}">${s}</button>`).join('')}</div>
+      ${d.signer === 'その他' ? `<input id="sname" placeholder="ご関係(例 ご親戚・管理会社の方)" value="${esc(d.signerName || '')}">` : ''}
+      <p class="small muted">賃貸で、管理会社・オーナーの方がご注文の時は、立ち会った「お住まいの方」がご署名ください。控えのPDFは、ご注文の方のメールに届きます。</p>
       ${noSign ? `<div class="card warn"><p>${esc(d.signer)}: <input id="swhy" placeholder="理由(必ず)" value="${esc(d.signerWhy || '')}"></p><button class="link" data-act="signer" data-v="">署名をもらう</button></div>` : ''}
       ${!noSign && d.signer ? `<button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>ここを押して、ご署名ください</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}` : ''}
       ${noSign ? '' : `<button class="link small" data-act="nosignmenu">署名をもらえない時</button>${d.noSignMenu ? `<div class="card"><div class="chips"><button data-act="nosign" data-v="不在">お客様が不在(鍵を預かった等)</button><button data-act="nosign" data-v="署名なし">お客様が署名を断った</button></div></div>` : ''}`}
@@ -291,36 +292,44 @@ function renderCust() {
 function signPad() {
   const d = cur, sh = $('#sheet');
   sh.hidden = false; document.body.classList.add('lock');
-  sh.innerHTML = `<div class="pad"><div class="pad-top"><span>ご署名ください(横向きにすると広くなります)</span></div><canvas id="cv"></canvas><div class="pad-bot"><button class="btn ghost" data-pad="clear">消す</button><button class="btn ghost" data-pad="cancel">やめる</button><button class="btn" data-pad="ok">決定</button></div></div>`;
+  sh.innerHTML = `<div class="pad"><div class="pad-top"><span>点線の枠の中にご署名ください。スマホを横向きにすると、枠が広くなります</span></div><canvas id="cv"></canvas><div class="pad-bot"><button class="btn ghost" data-pad="clear">消す</button><button class="btn ghost" data-pad="cancel">やめる</button><button class="btn" data-pad="ok">決定</button></div></div>`;
   const cv = $('#cv'), ctx = cv.getContext('2d');
   let strokes = (d.strokes || []).map(s => s.slice()), line = null, ratio = 1;
-  function size() { const r = cv.getBoundingClientRect(); ratio = Math.min(window.devicePixelRatio || 1, 2); cv.width = r.width * ratio; cv.height = r.height * ratio; draw(); }
+  // 書く枠の形: 縦持ちは 横1.5:縦1(高さを取る)、横持ちは 2.5:1。書き始めたら形は変えない(12/16 縦持ちで枠が細く、線が切れた)
+  let A = d.signAspect || 2.5;
+  function size() { const r = cv.getBoundingClientRect(); ratio = Math.min(window.devicePixelRatio || 1, 2); cv.width = r.width * ratio; cv.height = r.height * ratio; if (!strokes.length) A = window.innerWidth < window.innerHeight ? 1.5 : 2.5; draw(); } // 画面の向きで決める(枠の大きさはまだ決まっていない事がある)
   function draw() {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.lineWidth = 2.6 * ratio; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
-    const W = cv.width, H = cv.height, s = Math.min(W, H * 2.5);
-    for (const st of strokes) { ctx.beginPath(); st.forEach((p, i) => { const x = p[0] * s + (W - s) / 2, y = p[1] * s / 2.5 + (H - s / 2.5) / 2; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (st.length === 1) ctx.lineTo(st[0][0] * s + (W - s) / 2 + .1, st[0][1] * s / 2.5 + (H - s / 2.5) / 2); ctx.stroke(); }
+    const W = cv.width, H = cv.height, s = Math.min(W, H * A) * 0.96;
+    // 書ける所(横A:縦1)をはっきり見せる。外は薄い灰色にし、濃い点線の枠と「この枠の中に」を出す(12/16 嵐さん「枠が限られてるならわかりやすく」)
+    const bx = (W - s) / 2, by = (H - s / A) / 2, bw = s, bh = s / A;
+    ctx.fillStyle = '#eef1f5'; ctx.fillRect(0, 0, W, H); ctx.fillStyle = '#fff'; ctx.fillRect(bx, by, bw, bh);
+    ctx.save(); ctx.setLineDash([10 * ratio, 6 * ratio]); ctx.lineWidth = 2 * ratio; ctx.strokeStyle = '#5a6676'; ctx.strokeRect(bx + ratio, by + ratio, bw - 2 * ratio, bh - 2 * ratio); ctx.restore();
+    if (!strokes.length) { ctx.fillStyle = '#8a95a3'; ctx.font = (16 * ratio) + 'px -apple-system, "Hiragino Sans", sans-serif'; ctx.textAlign = 'center'; ctx.fillText('この枠の中にご署名ください', W / 2, by + bh / 2); }
+    ctx.lineWidth = 2.6 * ratio; ctx.strokeStyle = '#111';
+    for (const st of strokes) { ctx.beginPath(); st.forEach((p, i) => { const x = p[0] * bw + bx, y = p[1] * bh + by; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (st.length === 1) ctx.lineTo(st[0][0] * bw + bx + .1, st[0][1] * bh + by); ctx.stroke(); }
   }
-  // 点は 横2.5:縦1 の箱に合わせて 0〜1 で持つ(向きを変えても同じ形)
-  function pt(e) { const r = cv.getBoundingClientRect(), W = r.width, H = r.height, s = Math.min(W, H * 2.5); return [Math.max(0, Math.min(1, (e.clientX - r.left - (W - s) / 2) / s)), Math.max(0, Math.min(1, (e.clientY - r.top - (H - s / 2.5) / 2) / (s / 2.5)))].map(v => Math.round(v * 1000) / 1000); }
+  // 点は 横A:縦1 の箱に合わせて 0〜1 で持つ(向きを変えても同じ形)
+  function pt(e) { const r = cv.getBoundingClientRect(), W = r.width, H = r.height, s = Math.min(W, H * A) * 0.96; return [Math.max(0, Math.min(1, (e.clientX - r.left - (W - s) / 2) / s)), Math.max(0, Math.min(1, (e.clientY - r.top - (H - s / A) / 2) / (s / A)))].map(v => Math.round(v * 1000) / 1000); }
   cv.onpointerdown = e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); line = [pt(e)]; strokes.push(line); draw(); markStart(); d.ptypes = uniq((d.ptypes || []).concat([e.pointerType || ''])); };
   cv.onpointermove = e => { if (!line) return; e.preventDefault(); line.push(pt(e)); draw(); };
   cv.onpointerup = cv.onpointercancel = () => { line = null; };
   window.addEventListener('resize', size); setTimeout(size, 30);
   sh.onclick = e => {
     const a = e.target.dataset.pad; if (!a) return;
-    if (a === 'clear') { strokes = []; draw(); return; }
+    if (a === 'clear') { strokes = []; d.signAspect = 0; size(); return; }
     window.removeEventListener('resize', size);
     if (a === 'ok') {
       const n = strokes.reduce((s, x) => s + x.length, 0);
       if (n < 8) { toast('ご署名が短すぎます'); window.addEventListener('resize', size); return; }
-      d.strokes = strokes; d.sign = toPng(strokes); d.signedAt = new Date().toISOString(); saveDraft(d.doc, d);
+      d.strokes = strokes; d.signAspect = A; d.sign = toPng(strokes, A); d.signedAt = new Date().toISOString(); saveDraft(d.doc, d);
     }
     sh.hidden = true; sh.innerHTML = ''; document.body.classList.remove('lock'); render();
   };
 }
-function toPng(strokes) {
-  const W = 900, H = 360, c = document.createElement('canvas'); c.width = W; c.height = H;
+function toPng(strokes, A) {
+  const W = 900, H = Math.round(900 / (A || 2.5)), c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d'); x.lineWidth = 5; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = '#111';
   for (const st of strokes) { x.beginPath(); st.forEach((p, i) => i ? x.lineTo(p[0] * W, p[1] * H) : x.moveTo(p[0] * W, p[1] * H)); if (st.length === 1) x.lineTo(st[0][0] * W + .5, st[0][1] * H); x.stroke(); }
   return c.toDataURL('image/png');
@@ -379,11 +388,16 @@ function linesHtml(base, lines, blankOk) {
 // 料金表から選ぶ(よく使う順・言葉で探す)
 let pickBase = '', pickQ = '';
 function picker() {
-  const q = pickQ.trim(), list = (C.prices || []).filter(x => !q || (x.name + x.cat).indexOf(q) >= 0);
+  // ⛔ 打つたびに欄ごと作り直すと、日本語の変換の途中が壊れる(12/16 嵐さんのiPhoneで「コンセント」が「んんこ」になった)。欄は1回だけ作り、一覧だけを入れ替える
   const sh = $('#sheet'); sh.hidden = false; document.body.classList.add('lock');
-  sh.innerHTML = `<div class="pick"><div class="pick-top"><input id="pq" placeholder="言葉で探す(例 カバー・延長)" value="${esc(pickQ)}"><button class="btn ghost" data-pk="close">閉じる</button></div>
-    <div class="pick-list">${list.map(x => `<button class="row" data-pk="add" data-id="${x.id}"><span>${esc(x.name)}<small>${esc(x.cat)}</small></span><span class="st">${x.price == null ? '現場で決める' : yen(x.price) + ' / ' + esc(x.unit)}</span></button>`).join('') || '<p class="muted">見つかりません。「料金表に無い物」で足してください</p>'}</div></div>`;
-  const pq = $('#pq'); pq.oninput = () => { pickQ = pq.value; const pos = pq.selectionStart; picker(); const n = $('#pq'); n.focus(); n.setSelectionRange(pos, pos); };
+  sh.innerHTML = `<div class="pick"><div class="pick-top"><input id="pq" type="search" enterkeyhint="search" autocomplete="off" placeholder="言葉で探す(例 カバー・延長)" value="${esc(pickQ)}"><button class="btn ghost" data-pk="close">閉じる</button></div><div class="pick-list" id="plist"></div></div>`;
+  const list = () => { const q = pickQ.trim(), xs = (C.prices || []).filter(x => !q || (x.name + x.cat).indexOf(q) >= 0);
+    $('#plist').innerHTML = xs.map(x => `<button class="row" data-pk="add" data-id="${x.id}"><span>${esc(x.name)}<small>${esc(x.cat)}</small></span><span class="st">${x.price == null ? '現場で決める' : yen(x.price) + ' / ' + esc(x.unit)}</span></button>`).join('') || '<p class="muted">見つかりません。「料金表に無い物」で足してください</p>'; };
+  const pq = $('#pq'); let composing = false;
+  pq.addEventListener('compositionstart', () => { composing = true; });
+  pq.addEventListener('compositionend', () => { composing = false; pickQ = pq.value; list(); });
+  pq.addEventListener('input', e => { if (composing || e.isComposing) return; pickQ = pq.value; list(); });
+  list();
   sh.onclick = e => { const b = e.target.closest('[data-pk]'); if (!b) return; if (b.dataset.pk === 'add') { const arr = getPath(cur, pickBase); const l = { kind: 'list', id: b.dataset.id, qty: 1, unitPrice: '', why: '' }; l.dup = isDup(l); arr.push(l); clearSignIfAny(); saveDraft(cur.doc, cur); } closeSheet(); render(); };
 }
 function closeSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = ''; sh.onclick = null; document.body.classList.remove('lock'); }
@@ -456,7 +470,7 @@ const MONEY = {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x), ok = signOk(d) && mailOk(d);
       app.innerHTML = custTop('追加工事のご確認', d) + `<p>作業の前に、追加の工事の内容と金額をご確認ください。</p>${sumLines(x.lines, x.discount)}
         <div class="total"><span>合計(税込)</span><b>${yen(T)}</b><small>うち消費税 ${yen(taxIn(T))}・お支払いは現金</small></div>
-        <p class="agree">説明を受け、この内容と金額で工事を頼みます。</p>${custMail(d)}${custSign(d, ['ご本人', 'ご家族', '管理会社・オーナーの方', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
+        <p class="agree">説明を受け、この内容と金額で工事を頼みます。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
       bindMail(d);
     },
     receipt() {
@@ -499,7 +513,7 @@ const MONEY = {
     cust() {
       const d = cur, x = d.x, ok = signOk(d) && mailOk(d);
       app.innerHTML = custTop('返金のご確認', d) + `<div class="total"><span>お返しする金額(現金)</span><b>${yen(x.amount)}</b><small>${esc(x.reason)}${x.memo ? '・' + esc(x.memo) : ''}</small></div>
-        <p class="agree">上記の金額を確かに受け取りました。</p>${custMail(d)}${custSign(d, ['ご本人', 'ご家族', '管理会社・オーナーの方', 'その他'])}</div>` + foot('hksigned', ok ? '署名しました' : custNeed(d, 1), ok);
+        <p class="agree">上記の金額を確かに受け取りました。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('hksigned', ok ? '署名しました' : custNeed(d, 1), ok);
       bindMail(d);
     }
   },
