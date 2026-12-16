@@ -142,7 +142,18 @@ async function load() {
   if (r.screenOk && r.screenOk.indexOf(APP_VER) < 0) updateApp();
   C = r; fresh = true; ls.set(kc, Object.assign({}, r, { email: '' })); // メールは端末に長く残さない(書いている下書きの中だけ)
   C.email = r.email;
+  pruneLocal();
   render();
+}
+// 窓口の一覧に無くなった(取り消し・試しの片付け)送った記録は、端末からも消す。送ったばかり(10分)の物は残す(窓口の一覧より先に端末が知っている)
+function pruneLocal() {
+  const made = C.made || [], has = no => made.some(m => m.no === no), now = Date.now();
+  const at = v => { const t = /T/.test(v || '') ? new Date(v) : new Date(String(v || '').replace(' ', 'T') + '+09:00'); return isNaN(t) ? 0 : t.getTime(); };
+  const done = ls.get('gs_done_' + P, []), keep = done.filter(x => has(x.no) || now - at(x.at) < 10 * 60e3);
+  if (keep.length !== done.length) ls.set('gs_done_' + P, keep);
+  const recent = keep.some(x => now - at(x.at) < 10 * 60e3);
+  if (!recent && !made.some(m => (m.doc === 'tsuika' && m.mode === 'paid') || (m.doc === 'kaitori' && m.mode === 'buy'))) ls.del('gs_okaikei_' + P);
+  if (!recent && !made.some(m => m.doc === 'tsuika' || m.doc === 'henkin')) ls.del('gs_owari_' + P);
 }
 function updateApp() {
   if (!('serviceWorker' in navigator)) return;
