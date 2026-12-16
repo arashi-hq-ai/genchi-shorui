@@ -70,7 +70,7 @@ async function flush() {
         ls.del('gs_draft_' + it.p + '_' + it.doc);
         if (it.p === P) toast(DOCNAME[it.doc] + 'を受け付けました(' + r.no + ')');
         // PDFとメールを作る頼み(待たない。失敗しても窓口の10分ごとのやり直しが作る)
-        if (r.queued && r.mail === 'これから') call({ a: 'finish', p: it.p, k: it.body.k, t: it.t }, 120000).catch(() => {});
+        if (r.queued && r.mail !== 'なし') call({ a: 'finish', p: it.p, k: it.body.k, t: it.t }, 120000).catch(() => {});
       } else if (r && r.code === 'already') {
         list[i].hold = 'already'; list[i].msg = r.error; setOut(list);
       } else if (r && (r.code === 'old')) {
@@ -420,7 +420,7 @@ const taxIn = t => Math.floor(t * 10 / 110);
 const MONEY = {
   // ── 追加費用(作業の前に同意の署名 → 作業 → 現金を受け取る → 領収書の画面 → 送る) ──
   tsuika: {
-    init: () => ({ mode: '', lines: [], discount: { amount: '', why: '' }, priceVer: C.priceVer || '', stage: 'edit', received: '', addressee: C.name || '', addresseeEdited: false, cancelWhy: '', agreedAt: '' }),
+    init: () => ({ mode: '', lines: [], discount: { amount: '', why: '' }, priceVer: C.priceVer || '', stage: 'edit', received: '', addressee: C.name || '', addresseeEdited: false, cancelWhy: '', agreedAt: '', shown: false, now: false }),
     total: x => linesTotal(x.lines) - (+x.discount.amount || 0),
     edit() {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x);
@@ -466,17 +466,27 @@ const MONEY = {
         <div class="rc-row">但し エアコン追加工事代として</div><div class="rc-row">${esc(new Date().toLocaleDateString('ja-JP'))} 現金で受け取りました</div>
         <div class="rc-row">株式会社AiCON 担当 ${esc(me().name)}</div><div class="rc-row small">受付番号 ${esc(d.t.slice(0, 8))}(書類番号はメールでお知らせします)</div>
         <div class="rc-row small muted">AiCONは適格請求書発行事業者の登録をしていません</div></div>
-        <p class="small muted">お客様がこの画面を撮れます。電波が無くても出ます。控えのPDFはメールでも届きます。</p></div>` + foot('submit', 'この内容で送る', true);
+        <p class="small muted">お客様がこの画面を撮れます。電波が無くても出ます。</p>
+        <section class="sec staff">${chk('x.shown', x.shown, '(施工者が押す)お客様にこの領収書の画面を見せた・撮ってもらった', { keep: 1 })}${chk('x.now', x.now, 'お客様が、今すぐメールで欲しいと言った(言われた時だけ)', { keep: 1 })}
+        <p class="small muted">${x.now ? '控えのPDFを今すぐメールで送ります。' : '控えのPDFは、作業完了チェック表といっしょに1通のメールで届きます。'}</p></section></div>` + foot('submit', x.shown ? 'この内容で送る' : '先に、お客様に見せてください', !!x.shown);
     }
   },
   // ── 返金(何の返金か・金額 → お客様が受け取りの署名 → 現金を渡す → 送る) ──
   henkin: {
-    init: () => ({ reason: '', memo: '', amount: '', called: false, stage: 'edit', handedAt: '' }),
+    init: () => ({ reason: '', memo: '', amount: '', called: false, stage: 'edit', handedAt: '', shown: false, now: false }),
     edit() {
       const d = cur, x = d.x;
       let body = topBar(d) + `<h1 class="title">返金証明書</h1><p class="small muted">注文の時に払ってもらった物を現地で返す時に使います。その日にもらった追加をやめた・金額を間違えた時は、追加の訂正版にします。</p>`;
+      if (x.stage === 'receipt') { // 返金の控えの画面(お客様が撮れる)
+        app.innerHTML = `<div class="view receipt"><div class="rc"><div class="rc-h">返金の控え</div><div class="rc-to">${esc(C.name || '')} 様</div><div class="rc-yen">${yen(x.amount)}</div><div class="rc-sub">現金でお返ししました</div>
+          <div class="rc-row">${esc(x.reason)}${x.memo ? '・' + esc(x.memo) : ''}</div><div class="rc-row">${esc(new Date().toLocaleDateString('ja-JP'))}</div><div class="rc-row">株式会社AiCON 担当 ${esc(me().name)}</div><div class="rc-row small">受付番号 ${esc(d.t.slice(0, 8))}</div></div>
+          <p class="small muted">お客様がこの画面を撮れます。電波が無くても出ます。</p>
+          <section class="sec staff">${chk('x.shown', x.shown, '(施工者が押す)お客様にこの画面を見せた・撮ってもらった', { keep: 1 })}${chk('x.now', x.now, 'お客様が、今すぐメールで欲しいと言った(言われた時だけ)', { keep: 1 })}
+          <p class="small muted">${x.now ? '返金証明書のPDFを今すぐメールで送ります。' : '返金証明書のPDFは、作業完了チェック表といっしょに1通のメールで届きます。'}</p></section></div>` + foot('submit', x.shown ? 'この内容で送る' : '先に、お客様に見せてください', !!x.shown);
+        return;
+      }
       if (x.stage === 'signed') {
-        body += `<div class="card"><p><b>お客様の署名をもらいました。</b>${yen(x.amount)} を現金でお渡しください。</p></div>` + foot('hkhand', '現金を渡しました: 送る', true);
+        body += `<div class="card"><p><b>お客様の署名をもらいました。</b>${yen(x.amount)} を現金でお渡しください。</p></div>` + foot('hkhand', '現金を渡しました: 控えの画面へ', true);
       } else {
         body += `<section class="sec"><h2 class="h2">何の返金か</h2><div class="chips">${C.henkinWhy.map(v => `<button data-act="setx" data-k="reason" data-v="${v}" class="${x.reason === v ? 'sel' : ''}">${v}</button>`).join('')}</div>${inp('x.memo', x.memo, { ph: 'メモ(例 配管延長の取り消し)' })}</section>
           <section class="sec"><h2 class="h2">返す金額(現金)</h2>${inp('x.amount', x.amount, { numeric: 1, re: 1, ph: '金額' })}</section>
@@ -613,7 +623,7 @@ document.addEventListener('click', e => {
     case 'tsback': x.stage = 'pay'; return go();
     case 'tscancel': if (!confirm('この追加を取りやめにして記録しますか(お客様にメールは出ません)')) return; x.mode = 'cancel'; return submit();
     case 'hksigned': x.stage = 'signed'; view = 'henkin'; return go();
-    case 'hkhand': x.handedAt = now(); return submit();
+    case 'hkhand': x.handedAt = now(); x.stage = 'receipt'; return go();
     case 'kadd': x.units.push(MONEY.kaitori.unit()); return go();
     case 'kdel': x.units.splice(+b.dataset.i, 1); return go();
     case 'kunread': x.units[+b.dataset.i].model = '読めない'; return go();
@@ -666,8 +676,8 @@ function submit() {
     busy = false;
     const sent = ls.get('gs_done_' + P, []).filter(x => x.doc === d.doc).slice(-1)[0];
     if (sent && !outbox().some(x => x.t === d.t)) {
-      const rec = sent.mail === 'なし', cw = sent.mail === 'カスタマー待ち';
-      app.innerHTML = `<div class="view center"><h1 class="title">${rec ? '記録しました' : '受け付けました'}</h1><p>${esc(sent.no)}</p><p class="muted">${rec ? 'メールは出ません。' : cw ? '金額が空の行があるので、カスタマーが金額を入れてからお客様へ送ります。' : d.noMail ? 'メールが無いので、控えはカスタマーから郵送します。' : '控えのPDFは、このあと数分(遅くとも10分ほど)でメールに届きます。届かない時は、迷惑メールのフォルダもご覧ください。'}</p><button class="btn ghost" data-act="back">書類の一覧へ</button></div>`;
+      const rec = sent.mail === 'なし', cw = sent.mail === 'カスタマー待ち', bw = sent.mail === 'まとめ待ち';
+      app.innerHTML = `<div class="view center"><h1 class="title">${rec ? '記録しました' : '受け付けました'}</h1><p>${esc(sent.no)}</p><p class="muted">${rec ? 'メールは出ません。' : bw ? '控えのPDFは、作業完了チェック表といっしょに1通のメールで届きます(チェック表が無い時は2時間後に届きます)。' : cw ? '金額が空の行があるので、カスタマーが金額を入れてからお客様へ送ります。' : d.noMail ? 'メールが無いので、控えはカスタマーから郵送します。' : '控えのPDFは、このあと数分(遅くとも10分ほど)でメールに届きます。届かない時は、迷惑メールのフォルダもご覧ください。'}</p><button class="btn ghost" data-act="back">書類の一覧へ</button></div>`;
     } else if (outbox().some(x => x.t === d.t && !x.hold)) {
       app.innerHTML = `<div class="view center"><h1 class="title">送信待ちに入れました</h1><p class="muted">電波が戻ると送ります。お客様には「控えのPDFがメールで届きます」とお伝えください。</p><p class="small muted">Notionで「完了」を押す前に、電波のある所でこの画面を開いて、送信待ちが無い事を見てください。</p><button class="btn ghost" data-act="back">書類の一覧へ</button></div>`;
     } else render();
