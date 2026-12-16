@@ -65,7 +65,7 @@ async function flush() {
       if (i < 0) continue;
       if (r && r.ok) {
         list.splice(i, 1); setOut(list);
-        const done = ls.get('gs_done_' + it.p, []); done.push({ doc: it.doc, no: r.no, at: new Date().toISOString(), mail: r.mail, test: r.test });
+        const done = ls.get('gs_done_' + it.p, []); done.push({ doc: it.doc, no: r.no, at: new Date().toISOString(), mail: r.mail, test: r.test, mode: it.mode, amount: it.amount, n: it.n });
         ls.set('gs_done_' + it.p, done.slice(-20));
         ls.del('gs_draft_' + it.p + '_' + it.doc);
         if (it.p === P) toast(DOCNAME[it.doc] + 'を受け付けました(' + r.no + ')');
@@ -88,11 +88,12 @@ function queue(doc, d) {
     p: P, k: K, t: d.t, doc: doc, staff: me().name, dev: dev, signedAt: d.signedAt,
     items: d.items, note: d.note, models: d.models,
     signer: { role: d.signer, name: d.signerName || '', why: d.signerWhy || '' }, sign: d.sign || '',
-    email: d.email, emailEdited: !!d.emailEdited, noMail: !!d.noMail, fix: !!d.fix,
+    email: d.email, emailEdited: !!d.emailEdited, noMail: !!d.noMail, fix: !!d.fix, more: !!d.more,
     x: d.x ? JSON.parse(JSON.stringify(d.x)) : undefined // お金の書類の中身(窓口が計算し直す)
   };
   const list = outbox().filter(x => x.t !== d.t);
-  list.push({ t: d.t, p: P, doc: doc, label: label(), at: new Date().toISOString(), body: body });
+  const mode = d.x && d.x.mode, amount = mode === 'none' ? 0 : doc === 'tsuika' ? MONEY.tsuika.total(d.x) : doc === 'kaitori' ? kaitoriTotalOf(d.x) : doc === 'henkin' ? +d.x.amount || 0 : '';
+  list.push({ t: d.t, p: P, doc: doc, label: label(), at: new Date().toISOString(), body: body, mode: mode, amount: amount, n: doc === 'kaitori' && d.x ? d.x.units.length : '' });
   if (!setOut(list)) { alert('スマホの空きが足りず、送信待ちに入れられませんでした。予備の紙で書いてください。'); return false; }
   d.queued = true; saveDraft(doc, d);
   return true;
@@ -171,34 +172,149 @@ function render0() {
   if (view === 'docs' || !cur) return renderDocs();
   if (view === 'check') return renderCheck();
   if (view === 'juryo') return renderJuryo();
+  if (view === 'okaikei') return renderOkaikei();
   if (view === 'cust') return MONEY[cur.doc] ? MONEY[cur.doc].cust() : renderCust();
   if (MONEY[view]) return MONEY[view].edit();
 }
+// ───── 今日やること(上から順に)・12/16 嵐さんOKの形 ─────
+// 交換・工事のみ = ①追加 → ②買取 → ③お会計 → ④チェック表。新規・クリーニング = ①追加 → ②お会計 → ③チェック表
+// 再訪 = ①追加 → ②お会計 → ③これで終わる。配送 = 受領書。現地見積もり = 見積書。返金は小さい行から
+const STEPNAME = { tsuika: '追加費用', kaitori: '買取', okaikei: 'お会計', check: '作業完了チェック表', juryo: '受領書', mitsumori: '見積書', owari: 'これで終わる' };
+const STEPHINT = { tsuika: '工事の前に聞く', kaitori: '古いエアコン', okaikei: '①②のあと・差額を1回だけ', check: '最後に・お客様のサイン', juryo: 'お届けした商品を確かめる', mitsumori: '機種と工事を選んでメールで送る', owari: '書類のメールをまとめて送ります' };
+const CIRC = ['①', '②', '③', '④', '⑤'];
+function steps() {
+  const ds = C.docs || [];
+  if (ds.indexOf('mitsumori') >= 0) return ['mitsumori'];
+  if (ds.indexOf('juryo') >= 0) return ['juryo'];
+  const s = ds.filter(d => d === 'tsuika' || d === 'kaitori');
+  if (s.length) s.push('okaikei');
+  if (ds.indexOf('check') >= 0) s.push('check'); else if (s.length) s.push('owari');
+  return s;
+}
+const atMs = v => { const t = /T/.test(v || '') ? new Date(v) : new Date(String(v || '').replace(' ', 'T') + '+09:00'); return isNaN(t) ? 0 : t.getTime(); };
+// 送った記録(窓口の一覧と、この端末で送った物の新しい方)
+function recOf(doc) {
+  const made = (C.made || []).filter(x => x.doc === doc).slice(-1)[0], done = ls.get('gs_done_' + P, []).filter(x => x.doc === doc).slice(-1)[0];
+  if (made && done) return atMs(done.at) >= atMs(made.at) ? done : made;
+  return done || made || null;
+}
+function okRecs() { return ls.get('gs_okaikei_' + P, []); }
+// 段の今: todo(まだ)・draft(書きかけ)・agreed(追加の同意ずみ)・ready(買取の入力ずみ)・wait(送信待ち)・hold(送れない)・none・cancel・done
+function stOf(doc) {
+  const q = outbox().find(x => x.p === P && x.doc === doc), d = getDraft(doc);
+  if (doc === 'tsuika' && d && !d.queued && d.x && d.x.mode === 'paid') return d.x.stage === 'agreed' ? { k: 'agreed', amount: MONEY.tsuika.total(d.x) } : { k: 'draft' };
+  if (doc === 'kaitori' && d && !d.queued && d.x && d.x.mode === 'buy') return d.x.stage === 'ready' && MONEY.kaitori.ready(d.x) ? { k: 'ready', amount: kaitoriTotalOf(d.x), n: d.x.units.length } : { k: 'draft' };
+  if (q) return { k: q.hold ? 'hold' : 'wait', amount: q.amount, mode: q.mode, q: q };
+  if (d && !d.x) return { k: 'draft' };
+  if (d && d.x && doc !== 'tsuika' && doc !== 'kaitori') return { k: 'draft' };
+  const r = recOf(doc);
+  if (r) return { k: r.mode === 'none' ? 'none' : r.mode === 'cancel' ? 'cancel' : 'done', amount: r.amount, no: r.no, n: r.n };
+  return { k: 'todo' };
+}
+const ANSWERED = ['agreed', 'ready', 'none', 'cancel', 'done', 'wait', 'hold'];
+function okaikeiSt() {
+  const ss = steps(), t = ss.indexOf('tsuika') >= 0 ? stOf('tsuika') : { k: 'none' }, k = ss.indexOf('kaitori') >= 0 ? stOf('kaitori') : { k: 'none' };
+  if (ANSWERED.indexOf(t.k) < 0 || ANSWERED.indexOf(k.k) < 0) return { k: 'locked' };
+  const p = okParts();
+  if (p.t || p.k) { const od = getDraft('okaikei'); return { k: od && od.stage === 'cust' ? 'draft' : 'open', p: p }; }
+  const last = okRecs().slice(-1)[0];
+  return last ? { k: 'done', r: last } : { k: 'none' };
+}
+function stepSt(step) {
+  if (step === 'okaikei') return okaikeiSt();
+  if (step === 'owari') return ls.get('gs_owari_' + P, '') ? { k: 'done' } : { k: 'todo' };
+  return stOf(step);
+}
+const isDoneSt = (step, st) => step === 'tsuika' || step === 'kaitori' ? ANSWERED.indexOf(st.k) >= 0 : ['done', 'none', 'wait'].indexOf(st.k) >= 0;
 function renderDocs() {
   view = 'docs'; cur = null;
-  const m = me(), list = C.staffList || [], done = ls.get('gs_done_' + P, []), made = C.made || [], ob = outbox().filter(x => x.p === P);
+  const ob = outbox().filter(x => x.p === P);
   let body = '';
   if (!C.write) body += `<div class="card"><p>${esc(C.why || 'この案件では書けません')}</p></div>`;
-  else if (!C.docs.length) body += `<div class="card"><p>この案件で画面から書く書類は、まだありません(今は作業完了チェック表と受領書だけ)。</p></div>`;
-  if (C.write && C.docs.length) {
-    if (fresh && !(C.staff || []).length) body += `<div class="card warn"><p>この案件の「担当」が空です。先にNotionで担当に自分を入れてください。</p></div>`;
-    if (m.name) needName = false;
-    body += `<section class="sec"><h2 class="h2">入れる人</h2>${needName ? '<p class="field-err" role="alert">先に、入れる人の名前を選んでください</p>' : ''}<div class="field"><select id="who"><option value="">名前を選ぶ</option>${uniq(list.concat(C.staff || [])).map(n => `<option ${m.name === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__other" ${m.name && list.concat(C.staff || []).indexOf(m.name) < 0 ? 'selected' : ''}>その他(名前を書く)</option></select></div>
-      <div class="field" id="whoOther" ${m.name && list.concat(C.staff || []).indexOf(m.name) < 0 ? '' : 'hidden'}><input id="whoName" placeholder="名前" value="${esc(m.name && list.concat(C.staff || []).indexOf(m.name) < 0 ? m.name : '')}"></div></section>`;
-    body += `<section class="sec"><h2 class="h2">書類</h2>` + C.docs.map(doc => {
-      const dr = getDraft(doc), q = ob.filter(x => x.doc === doc), sent = made.filter(x => x.doc === doc).map(x => x.no).concat(done.filter(x => x.doc === doc).map(x => x.no));
-      const st = q.length ? (q[0].hold === 'already' ? '確かめが要ります' : q[0].hold ? '送れていません' : '送信待ち') : dr ? '書きかけ' : uniq(sent).length ? '受け付けました ' + uniq(sent).slice(-1)[0] + (uniq(sent).length > 1 ? ' ほか' + (uniq(sent).length - 1) + '件' : '') : '';
-      return `<button class="row" data-act="open" data-doc="${doc}"><span>${DOCNAME[doc]}</span><span class="st">${esc(st)}</span></button>` + q.map(x => x.hold ? holdHtml(x) : '').join('');
-    }).join('') + `</section>`;
-  }
-  if (done.length) body += `<p class="muted small">送ったメールが届かない時は、お客様に迷惑メールのフォルダも見てもらってください。</p>`;
+  else if (!C.docs.length) body += `<div class="card"><p>この案件で画面から書く書類は、まだありません。</p></div>`;
+  if (!C.write || !C.docs.length) { app.innerHTML = `<div class="view">${head()}${body}${escapeHtmlBlock(inApp())}</div>`; return; }
+  const ss = steps(), sts = ss.map(stepSt), done = ss.map((s, i) => isDoneSt(s, sts[i]));
+  const nextI = done.indexOf(false), all = nextI < 0;
+  if (all && !ob.length) return renderFinish(ss, sts);
+  if (fresh && !(C.staff || []).length) body += `<div class="card warn"><p>この案件の「担当」が空です。先にNotionで担当に自分を入れてください。</p></div>`;
+  body += personHtml();
+  const nDone = done.filter(Boolean).length;
+  body += `<div class="list-heading"><h2>今日やること(上から順に)</h2><p class="progress">${nDone ? ss.length + 'つのうち' + nDone + 'つ終わり' : ss.length + 'つ・まだ始めていません'}</p></div><ol class="steps">`
+    + ss.map((s, i) => stepHtml(s, sts[i], i, i === nextI, i > nextI && !done[i] && !((s === 'tsuika' || s === 'kaitori') && sts[i].k === 'todo'))).join('') + `</ol>`;
+  if ((C.docs || []).indexOf('henkin') >= 0) body += `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>${stOf('henkin').k !== 'todo' ? `<p class="small muted">返金: ${esc(stLabel('henkin', stOf('henkin')))}</p>` : ''}`;
   body += escapeHtmlBlock(inApp());
-  app.innerHTML = `<div class="view">${head()}${body}</div>`;
+  app.innerHTML = `<div class="view">${head()}${body}</div>` + homeFoot(ss[nextI], sts[nextI]);
+  bindWho();
+}
+// 書く人(今日やること・全部終わった画面の両方に出す。別の人が直す時も名前が要る)
+function personHtml() {
+  const m = me(), names = uniq((C.staffList || []).concat(C.staff || [])), other = m.name && names.indexOf(m.name) < 0;
+  if (m.name) needName = false;
+  return `<section class="person-sec"><div class="person"><span>書く人:</span><select id="who" aria-label="書く人"><option value="">名前を選ぶ</option>${names.map(n => `<option ${m.name === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__other" ${other ? 'selected' : ''}>その他(名前を書く)</option></select></div>
+    ${needName ? '<p class="field-err" role="alert">先に、書く人の名前を選んでください</p>' : ''}<div class="field" id="whoOther" ${other ? '' : 'hidden'}><input id="whoName" placeholder="名前" value="${esc(other ? m.name : '')}"></div></section>`;
+}
+function bindWho() {
   const who = $('#who');
   // 端末の印と名前の組が前と違う時は、もう一度確かめる(設計_v3 2-2・場面123)
-  const setMe = n => { const prev = ls.get('gs_me_last', ''); if (n && prev && prev !== n && !confirm('この端末では前に「' + prev + '」さんが入れていました。「' + n + '」さんで合っていますか')) { renderDocs(); return; } ls.set('gs_me', { name: n, at: Date.now() }); if (n) ls.set('gs_me_last', n); };
+  const setMe = n => { const prev = ls.get('gs_me_last', ''); if (n && prev && prev !== n && !confirm('この端末では前に「' + prev + '」さんが書いていました。「' + n + '」さんで合っていますか')) { renderDocs(); return; } ls.set('gs_me', { name: n, at: Date.now() }); if (n) ls.set('gs_me_last', n); };
   if (who) who.onchange = () => { const o = who.value === '__other'; $('#whoOther').hidden = !o; if (!o) setMe(who.value); else $('#whoName').focus(); };
   const wn = $('#whoName'); if (wn) { wn.oninput = () => ls.set('gs_me', { name: wn.value.trim(), at: Date.now() }); wn.onchange = () => setMe(wn.value.trim()); }
+}
+function stLabel(step, st) {
+  const a = st.amount != null && st.amount !== '' ? ' ' + yen(st.amount) : '';
+  if (st.k === 'wait') return '送信待ち(電波が戻ると送ります)';
+  if (st.k === 'hold') return '送れていません';
+  if (st.k === 'draft') return '書きかけ';
+  if (st.k === 'none') return step === 'okaikei' ? 'お金のやり取りなし' : 'なし';
+  if (st.k === 'cancel') return '取りやめ(現金なし・カスタマーへ)';
+  if (st.k === 'agreed') return '同意ずみ' + a;
+  if (st.k === 'ready') return '入力ずみ ' + st.n + '台' + a;
+  if (st.k === 'done') {
+    if (step === 'okaikei') { const r = st.r; return r.net > 0 ? (r.T && r.K ? '差額 ' : '') + yen(r.net) + ' を受け取りました' : r.net < 0 ? (r.T && r.K ? '差額 ' : '') + yen(-r.net) + ' をお渡ししました' : '現金のやり取りなし'; }
+    if (step === 'owari') return 'メールを送りました';
+    return '受け付けました' + (step === 'kaitori' && st.n ? ' ' + st.n + '台' : '') + a;
+  }
+  return '';
+}
+function stepHtml(s, st, i, isNext, future) {
+  const cls = 'step' + (isNext ? ' current' : '') + (future ? ' future' : '');
+  let h = `<li class="${cls}">${isNext ? '<span class="next">次はここ</span>' : ''}<h3 class="step-title"><span class="number">${i + 1}</span>${esc(STEPNAME[s])}</h3>`;
+  const fixBtn = s === 'okaikei' || s === 'owari' ? '' : `<button class="text-button change" data-act="open" data-doc="${s}">直す</button>`;
+  if ((s === 'tsuika' || s === 'kaitori') && st.k === 'todo') {
+    h += `<p class="step-hint">${esc(STEPHINT[s])}</p><div class="choices"><button class="choice" data-act="ans" data-doc="${s}" data-v="yes">ある</button><button class="choice" data-act="ans" data-doc="${s}" data-v="no">なし</button></div>`;
+  } else if (s === 'okaikei' && (st.k === 'open' || st.k === 'draft')) {
+    const p = st.p, td = getDraft('tsuika'), waitWork = p.t;
+    h += `<p class="step-hint">${waitWork ? '作業が終わってから' : '買取の現金を渡す時に'}${p.k ? '・買取のご署名もここで' : ''}</p><p class="step-amount">${p.net > 0 ? (p.t && p.k ? '差額 ' : '') + yen(p.net) + ' を受け取る' : p.net < 0 ? (p.t && p.k ? '差額 ' : '') + yen(-p.net) + ' を渡す' : '現金のやり取りなし'}</p>`;
+  } else if (st.k === 'todo' || st.k === 'locked') {
+    h += `<p class="step-hint">${esc(STEPHINT[s])}</p>`;
+  } else {
+    const okish = ['done', 'none', 'cancel', 'agreed', 'ready'].indexOf(st.k) >= 0;
+    h += `<div class="status-row"><p class="result ${okish ? '' : st.k === 'draft' ? 'todo' : 'wait'}">${okish ? '<span class="check" aria-hidden="true"></span>' : ''}<span>${esc(stLabel(s, st))}${st.no ? ` <small>${esc(st.no)}</small>` : ''}</span></p>${fixBtn}</div>`;
+    if (s === 'kaitori' && st.k === 'ready') h += `<p class="calc-note">ご署名は③のお会計の時に(タッチペン)</p>`;
+    if (s === 'okaikei' && st.k === 'done' && st.r.T && st.r.K) h += `<p class="calc-note money-n">${yen(st.r.T)} − ${yen(st.r.K)}</p>`;
+    if (s === 'tsuika' && st.k === 'done') h += `<button class="text-button more" data-act="more">もう1つ追加する</button>`;
+    if (st.k === 'hold' && st.q) h += holdHtml(st.q);
+  }
+  return h + '</li>';
+}
+function homeFoot(s, st) {
+  if (!s) return foot('back', 'この案件の送信待ちを送っています', false);
+  if (s === 'tsuika' || s === 'kaitori') {
+    if (st.k === 'todo') return foot('', CIRC[steps().indexOf(s)] + ' の ある・なし を押してください', false);
+    return `<div class="foot"><button class="btn big" data-act="open" data-doc="${s}">${esc(STEPNAME[s])}の続きを書く</button></div>`;
+  }
+  if (s === 'okaikei') { if (st.k === 'locked') return foot('', '①② を先に終わらせてください', false); return foot('okaikei', st.k === 'draft' ? 'お会計の続き' : st.p.t ? '作業が終わった: お会計へ' : 'お会計へ', true); }
+  if (s === 'owari') return foot('owari', 'これで終わる(メールを送る)', true);
+  return `<div class="foot"><button class="btn big" data-act="open" data-doc="${s}">${esc(STEPNAME[s])}を書く</button></div>`;
+}
+function renderFinish(ss, sts) {
+  const mail = ss.some((s, i) => ['check', 'juryo', 'mitsumori', 'owari'].indexOf(s) >= 0 && sts[i].k === 'done');
+  app.innerHTML = `<div class="view"><header class="finish-hero"><span class="check finish-check" aria-hidden="true"></span><h2>書類は全部終わりました</h2><p>${mail ? 'お客様へメールを送りました' : '記録しました'}</p></header>
+    <div style="margin-top:20px">${head()}${personHtml()}</div><ol class="finish-results">${ss.map((s, i) => `<li><button class="finish-edit" ${s === 'okaikei' || s === 'owari' ? 'disabled' : `data-act="open" data-doc="${s}"`}><span class="number">${i + 1}</span><span>${esc(STEPNAME[s])}</span><span class="finish-value">${esc(stLabel(s, sts[i]))}</span><span class="check" aria-hidden="true"></span></button></li>`).join('')}</ol>
+    ${(C.docs || []).indexOf('henkin') >= 0 ? `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>` : ''}
+    <p class="small muted">送ったメールが届かない時は、お客様に迷惑メールのフォルダも見てもらってください。直す時は、上の行を押します。</p>${escapeHtmlBlock(inApp())}</div>
+    <div class="foot"><a class="btn big" href="https://www.notion.so/${esc(P)}">Notionに戻って「完了」を押す</a></div>`;
+  bindWho();
 }
 function holdHtml(x) {
   if (x.hold === 'already') return `<div class="card warn"><p>${esc(x.msg)}</p><div class="btns"><button class="btn" data-act="fix" data-t="${x.t}">訂正として送る</button><button class="btn ghost" data-act="drop" data-t="${x.t}">送らずに消す</button></div></div>`;
@@ -206,17 +322,20 @@ function holdHtml(x) {
 }
 const uniq = a => a.filter((x, i) => x && a.indexOf(x) === i);
 
-function openDoc(doc) {
+function openDoc(doc, preset) {
+  preset = preset || {};
   if (!me().name) { needName = true; renderDocs(); const w = $('#who'); if (w) { w.scrollIntoView({ block: 'center' }); w.focus(); } return; } // 知らせを欄に重ねず、名前の所に出す
   if (outbox().some(x => x.p === P && x.doc === doc)) { toast('この書類は送信待ちです。電波が戻ると送ります'); return; }
   const others = outbox().filter(x => x.p !== P);
   if (others.length && !confirm('ほかの案件(' + others.map(x => x.label).join('・') + ')の送信待ちが残っています。このまま書きますか')) return;
   const sent = (C.made || []).filter(x => x.doc === doc).concat(ls.get('gs_done_' + P, []).filter(x => x.doc === doc));
   let d = getDraft(doc);
+  if (!d && preset.more) { d = newDraft(doc); d.more = true; } // もう1つ追加する(訂正ではない2つ目の書類・場面10)
   if (!d) {
     if (sent.length && !confirm('この案件には、もう' + DOCNAME[doc] + 'があります(' + uniq(sent.map(x => x.no)).join('・') + ')。訂正として作り直しますか')) return;
     d = newDraft(doc); if (sent.length) d.fix = true;
   }
+  if (preset.mode && d.x && !d.x.mode) d.x.mode = preset.mode;
   if (!d.email && C.email) d.email = C.email;
   cur = d; saveDraft(doc, d); view = doc; render(); window.scrollTo(0, 0);
 }
@@ -231,7 +350,7 @@ function renderCheck() {
       ${it.ok === false ? `<input class="why" data-i="${i}" placeholder="できなかった理由(必ず)" value="${esc(it.why)}">` : ''}</div>`;
   }).join('');
   const left = d.items.filter(x => x.ok === null || (x.ok === false && !x.why.trim())).length;
-  app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 書類の一覧</button><span class="muted small">${d.fix ? '訂正版' : ''}</span></div>
+  app.innerHTML = `<div class="view">${head()}${topBar(d)}
     <h1 class="title">作業完了チェック表</h1><p class="muted small">10項目を1つずつ押してください。できなかった項目は理由を書きます。</p>
     <div class="items">${items}</div>
     <section class="sec"><h2 class="h2">連絡事項・特記事項(あれば)</h2><textarea id="note" rows="3" placeholder="例 室外機の台は前の物を使いました">${esc(d.note)}</textarea></section>
@@ -247,7 +366,7 @@ function renderJuryo() {
     <div class="qty"><span class="muted small">数</span><button data-act="qm" data-i="${i}">−</button><b>${m.qty}</b><button data-act="qp" data-i="${i}">＋</button><span class="muted small">注文は ${m.orig}</span></div>
     ${m.qty !== m.orig ? `<input class="why" data-i="${i}" placeholder="数がちがう理由(必ず)" value="${esc(m.why)}">` : ''}</div>`).join('');
   const left = d.models.filter(m => (m.qty !== m.orig && !m.why.trim()) || !m.model.trim()).length;
-  app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 書類の一覧</button><span class="muted small">${d.fix ? '訂正版' : ''}</span></div>
+  app.innerHTML = `<div class="view">${head()}${topBar(d)}
     <h1 class="title">受領書</h1><p class="muted small">お届けした商品と数を確かめます。数がちがう時だけ直して、理由を書きます。</p>
     <div class="items">${rows}</div>
     <div class="foot"><button class="btn big" data-act="tocust" ${left ? 'disabled' : ''}>お客様に見せる画面へ</button></div></div>`;
@@ -338,7 +457,8 @@ function toPng(strokes, A) {
 function markStart() {
   const d = cur; if (!d || d.marked || !navigator.onLine) return;
   d.marked = true; saveDraft(d.doc, d);
-  call({ a: 'mark', p: P, k: K, t: d.t, doc: d.doc, no: C.no, staff: me().name, dev: dev, at: new Date().toISOString() }, 10000).catch(() => { d.marked = false; saveDraft(d.doc, d); });
+  const kt = d.doc === 'okaikei' ? getDraft('kaitori') : null; // お会計の署名は買取の書類の物
+  call({ a: 'mark', p: P, k: K, t: kt ? kt.t : d.t, doc: kt ? 'kaitori' : d.doc, no: C.no, staff: me().name, dev: dev, at: new Date().toISOString() }, 10000).catch(() => { d.marked = false; saveDraft(d.doc, d); });
 }
 
 // ───── お金の書類(追加・返金・買取・見積もり・12/16〜) ─────
@@ -356,7 +476,7 @@ function afterChange(el) { if (cur && cur.x && el.dataset.keep === undefined && 
 const inp = (bind, val, o) => { o = o || {}; const f = `<input ${o.type ? `type="${o.type}"` : ''} ${o.numeric ? 'inputmode="numeric" data-num' : ''} data-bind="${bind}" ${o.re ? 'data-re' : ''} ${o.keep ? 'data-keep' : ''} placeholder="${esc(o.ex || '')}" value="${esc(val == null ? '' : val)}" ${o.attr || ''}>`; return o.ph ? `<label class="fld"><span class="fl">${esc(o.ph)}</span>${f}</label>` : f; };
 const chk = (bind, val, label, o) => `<label class="ck"><input type="checkbox" data-bind="${bind}" ${(o && o.keep) ? 'data-keep' : ''} ${val ? 'checked' : ''}><span>${label}</span></label>`;
 const sel = (bind, val, list, ph) => `<label class="fld"><span class="fl">${esc(ph || '')}</span><select data-bind="${bind}"><option value="">選ぶ</option>${list.map(v => `<option ${v === val ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
-const topBar = d => `<div class="bar-top"><button class="link" data-act="back">‹ 書類の一覧</button><span class="muted small">${d.fix ? '訂正版' : ''}</span></div>`;
+const topBar = d => `<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button><span class="muted small">${d.fix ? '訂正版' : ''}</span></div>`;
 const foot = (act, label, ok) => `<div class="foot"><button class="btn big" data-act="${act}" ${ok ? '' : 'disabled'}>${esc(label)}</button></div>`;
 
 // 料金表の行(追加・見積もりで使う)
@@ -432,26 +552,19 @@ const sumLines = (lines, disc) => `<ul class="sum">${lines.map(l => { const it =
 const taxIn = t => Math.floor(t * 10 / 110);
 
 const MONEY = {
-  // ── 追加費用(作業の前に同意の署名 → 作業 → 現金を受け取る → 領収書の画面 → 送る) ──
+  // ── 追加費用(作業の前に同意の署名まで。お金は③お会計で・12/16 嵐さん「お金の受け取りが差額になる」) ──
   tsuika: {
     init: () => ({ mode: '', lines: [], discount: { amount: '', why: '' }, priceVer: C.priceVer || '', stage: 'edit', received: '', addressee: C.name || '', addresseeEdited: false, cancelWhy: '', agreedAt: '', shown: false, now: false }),
     total: x => linesTotal(x.lines) - (+x.discount.amount || 0),
     edit() {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x);
       let body = topBar(d) + `<h1 class="title">追加費用</h1>`;
+      if (x.stage === 'pay' || x.stage === 'receipt') x.stage = 'agreed'; // 前の版の下書き
       if (x.stage === 'agreed') {
         body += `<div class="card"><p><b>お客様の同意をもらいました</b>(${esc(String(x.agreedAt).slice(11, 16))})。追加の作業をしてください。</p><p>合計 <b>${yen(T)}</b>(税込)</p></div>
           <div class="btns"><button class="btn ghost" data-act="tsedit">中身を直す(署名はやり直し)</button></div>
           <section class="sec"><h2 class="h2">現金が無い・足りないお客様</h2><p class="small muted">カスタマーへ電話してください。カスタマーが請求のリンクを送ります。ここは「取りやめ」で閉じます。</p>${inp('x.cancelWhy', x.cancelWhy, { ph: '取りやめの理由(必ず)', keep: 1, re: 1 })}<div class="btns"><button class="btn ghost" data-act="tscancel" ${x.cancelWhy.trim() ? '' : 'disabled'}>取りやめ(現金なし・カスタマーへ)</button></div></section>`
-          + foot('tspay', '作業が終わった: 代金を受け取る', true);
-      } else if (x.stage === 'pay') {
-        const got = x.received === '' ? null : +x.received, kai = kaitoriTotal();
-        body += `<section class="sec"><h2 class="h2">受け取った現金</h2><p>合計 <b class="big-yen">${yen(T)}</b>(税込)</p>${inp('x.received', x.received, { numeric: 1, ph: '受け取った額', keep: 1, re: 1 })}
-          ${got != null && got !== T ? '<div class="card warn"><p>合計と違います。受け取る前に、カスタマーへ電話してください。</p></div>' : ''}
-          ${kai ? `<div class="card"><p>買取 ${yen(kai)} と差し引きで受け取る額: <b>${yen(T - kai)}</b></p><p class="small muted">領収書は追加の全額、買取は全額で別の書類です。受け取った額の欄には追加の全額を入れます。</p></div>` : ''}</section>
-          <section class="sec"><h2 class="h2">領収書の宛名</h2>${inp('x.addressee', x.addressee, { ph: '宛名', keep: 1 })}</section>` + foot('tsreceipt', '受け取りました: 領収書の画面へ', got === T);
-      } else if (x.stage === 'receipt') {
-        return MONEY.tsuika.receipt();
+          + foot('back', '今日やることに戻る(お金は③お会計で)', true);
       } else {
         body += `<div class="chips"><button data-act="tsmode" data-v="none" class="${x.mode === 'none' ? 'sel' : ''}">追加なし</button><button data-act="tsmode" data-v="paid" class="${x.mode === 'paid' ? 'sel' : ''}">追加あり</button></div>`;
         if (x.mode === 'none') body += `<p class="muted small">「追加なし」を記録します(あとで「追加あり」にもできます)。</p>` + foot('tsnone', '追加なしで記録する', true);
@@ -470,20 +583,9 @@ const MONEY = {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x), ok = signOk(d) && mailOk(d);
       app.innerHTML = custTop('追加工事のご確認', d) + `<p>作業の前に、追加の工事の内容と金額をご確認ください。</p>${sumLines(x.lines, x.discount)}
         <div class="total"><span>合計(税込)</span><b>${yen(T)}</b><small>うち消費税 ${yen(taxIn(T))}・お支払いは現金</small></div>
-        <p class="agree">説明を受け、この内容と金額で工事を頼みます。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
+        <p class="agree">説明を受け、この内容と金額で工事を頼みます。</p><p class="small muted">お支払いは、作業のあとのお会計で${(C.docs || []).indexOf('kaitori') >= 0 ? '(古いエアコンの買取がある時は、差し引いた額で)' : ''}お願いします。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
       bindMail(d);
     },
-    receipt() {
-      const d = cur, x = d.x, T = MONEY.tsuika.total(x);
-      app.innerHTML = `<div class="view receipt"><div class="bar-top"><button class="link" data-act="tsback">‹ 戻る</button></div>
-        <div class="rc"><div class="rc-h">領収書</div><div class="rc-to">${esc(x.addressee || '')} 様</div><div class="rc-yen">${yen(T)}</div><div class="rc-sub">(税込・うち消費税 ${yen(taxIn(T))})</div>
-        <div class="rc-row">但し エアコン追加工事代として</div><div class="rc-row">${esc(new Date().toLocaleDateString('ja-JP'))} 現金で受け取りました</div>
-        <div class="rc-row">株式会社AiCON 担当 ${esc(me().name)}</div><div class="rc-row small">受付番号 ${esc(d.t.slice(0, 8))}(書類番号はメールでお知らせします)</div>
-        <div class="rc-row small muted">AiCONは適格請求書発行事業者の登録をしていません</div></div>
-        <p class="small muted">お客様がこの画面を撮れます。電波が無くても出ます。</p>
-        <section class="sec staff">${chk('x.shown', x.shown, '(施工者が押す)お客様にこの領収書の画面を見せた・撮ってもらった', { keep: 1 })}${chk('x.now', x.now, 'お客様が、今すぐメールで欲しいと言った(言われた時だけ)', { keep: 1 })}
-        <p class="small muted">${x.now ? '控えのPDFを今すぐメールで送ります。' : '控えのPDFは、作業完了チェック表といっしょに1通のメールで届きます。'}</p></section></div>` + foot('submit', x.shown ? 'この内容で送る' : '先に、お客様に見せてください', !!x.shown);
-    }
   },
   // ── 返金(何の返金か・金額 → お客様が受け取りの署名 → 現金を渡す → 送る) ──
   henkin: {
@@ -517,7 +619,7 @@ const MONEY = {
       bindMail(d);
     }
   },
-  // ── 買取(1台ずつ・売る方の確認・ペンで署名 → 現金を渡す → 送る) ──
+  // ── 買取(1台ずつ・売る方の確認まで。ペンの署名と現金は③お会計で・総括の決め12/16) ──
   kaitori: {
     unit: () => ({ photo: '', maker: '', model: '', serial: '', year: '', parts: { 室内機: true, 室外機: true, リモコン: true, other: '' }, state: '', why: '', price: '' }),
     init: () => ({ mode: '', checks: { works: false, home: false, owner: '', suspicious: false }, units: [MONEY.kaitori.unit()], seller: { name: C.name || '', addr: C.addr || '', job: '', jobOther: '', birth: '', tel: '' }, pen: false, stage: 'edit', handedAt: '' }),
@@ -525,10 +627,7 @@ const MONEY = {
     edit() {
       const d = cur, x = d.x, K_ = MONEY.kaitori;
       let body = topBar(d) + `<h1 class="title">買取</h1>`;
-      if (x.stage === 'signed') {
-        app.innerHTML = `<div class="view">${head()}${body}<div class="card"><p><b>売る方の署名をもらいました。</b>${yen(kaitoriTotalOf(x))} を現金でお渡しください。</p></div>${foot('kthand', '現金を渡しました: 送る', true)}</div>`;
-        return;
-      }
+      if (x.stage === 'signed') x.stage = 'ready'; // 前の版の下書き
       body += `<div class="chips"><button data-act="setx" data-k="mode" data-v="none" class="${x.mode === 'none' ? 'sel' : ''}">買取なし</button><button data-act="setx" data-k="mode" data-v="buy" class="${x.mode === 'buy' ? 'sel' : ''}">買取あり</button></div>`;
       if (x.mode === 'none') { app.innerHTML = `<div class="view">${head()}${body}${foot('ktnone', '買取なしで記録する', true)}</div>`; return; }
       if (x.mode !== 'buy') { app.innerHTML = `<div class="view">${head()}${body}</div>`; return; }
@@ -554,22 +653,12 @@ const MONEY = {
           <p class="small muted">この情報は、買い手の株式会社ARが古物の帳簿として持ちます。PDFには生年月日と職業は出しません。</p>`;
       }
       const ok = K_.ready(x);
-      app.innerHTML = `<div class="view">${head()}${body}${foot('tocust', ok ? 'お客様に見せる画面へ' : 'たりない所があります', ok)}</div>`;
+      app.innerHTML = `<div class="view">${head()}${body}${ok ? '<p class="small muted">ご署名(タッチペン)と現金は、③お会計でいただきます。</p>' : ''}${foot('ktready', ok ? '入力しました(ご署名は③お会計で)' : 'たりない所があります', ok)}</div>`;
     },
     ready(x) {
       const c = x.checks, sl = x.seller, a = MONEY.kaitori.age(sl.birth);
       return c.works && c.home && /^(ご本人|同居)/.test(c.owner) && !c.suspicious && x.units.every(u => u.photo && u.maker && u.model && (u.parts.室内機 || u.parts.室外機 || u.parts.リモコン || u.parts.other) && u.price !== '')
         && sl.name && sl.addr && sl.job && sl.tel && a >= 18;
-    },
-    cust() {
-      const d = cur, x = d.x; d.signer = 'ご本人';
-      const ok = d.sign && mailOk(d) && x.pen;
-      app.innerHTML = custTop('エアコンの買取のご確認', d) + `<ul class="sum">${x.units.map((u, i) => `<li><span>${yen(u.price)}</span>${i + 1}台目 ${esc(u.maker)} ${esc(u.model)}<em class="plain">${esc(['室内機', '室外機', 'リモコン'].filter(k => u.parts[k]).join('・'))}${u.year ? '・' + u.year + '年製' : ''}</em></li>`).join('')}</ul>
-        <div class="total"><span>買取金額(税込・現金)</span><b>${yen(kaitoriTotalOf(x))}</b><small>買い手 ${esc((C.buyer || {}).name || '株式会社AR')}</small></div>
-        <div class="note"><b>私は、以下の内容を確認し、すべてに同意します。</b>${(C.oath || []).map(t => `<p>・${esc(t)}</p>`).join('')}</div>
-        <p class="agree">私は、上記内容および買取金額に同意し、買取代金を確かに受領しました。</p>${custMail(d)}${custSign(d, ['ご本人'], '売る方ご本人のご署名(タッチペンで)')}
-        <section class="sec staff">${chk('x.pen', x.pen, '(施工者が押す)タッチペンで書いてもらいました。指では書いてもらっていません', { keep: 1 })}</section></div>` + foot('ktsigned', ok ? '署名しました' : !mailOk(d) ? 'メールアドレスを入れてください' : !d.sign ? 'ご署名をお願いします' : 'タッチペンの確かめを押してください', ok);
-      bindMail(d);
     }
   },
   // ── 現地見積もり(案は3つまで・部屋ごとに機種と追加工事 → お客様にメールを確かめてもらう → 送る) ──
@@ -613,8 +702,109 @@ const MONEY = {
   }
 };
 function kaitoriTotalOf(x) { return x.units.reduce((t, u) => t + (+u.price || 0), 0); }
-// 追加の領収の時に見せる、同じ案件の買取の額(差し引きの目安)
-function kaitoriTotal() { const k = getDraft('kaitori'); if (k && k.x && k.x.mode === 'buy') return kaitoriTotalOf(k.x); return 0; }
+
+
+// ───── ③お会計(追加と買取の差額を1回だけ・12/16 嵐さんOK) ─────
+// 書類は全額のまま別々(領収書=AiCON・買取=AR)。控えの画面とメールに差し引きを出す。差し引く時だけ同意の1行(経理トップの勧め)
+// 買取のペンの署名はここで1回(警察署に確かめた買取の文は変えない・同意の1行も同じ署名で)
+function okParts() {
+  const td = getDraft('tsuika'), kd_ = getDraft('kaitori');
+  const t = td && !td.queued && td.x && td.x.mode === 'paid' && td.x.stage === 'agreed' ? td : null;
+  const k = kd_ && !kd_.queued && kd_.x && kd_.x.mode === 'buy' && kd_.x.stage === 'ready' && MONEY.kaitori.ready(kd_.x) ? kd_ : null;
+  const T = t ? MONEY.tsuika.total(t.x) : 0, K = k ? kaitoriTotalOf(k.x) : 0;
+  return { t: t, k: k, T: T, K: K, net: T - K, off: Math.min(T, K) };
+}
+const consentText = (K, off) => '買取代金 ' + yen(K) + (off < K ? ' のうち ' + yen(off) : '') + ' を、株式会社AiCONの追加工事代に充てることに同意します。';
+function openOkaikei() {
+  if (!me().name) { needName = true; renderDocs(); return; }
+  const p = okParts(); if (!p.t && !p.k) { toast('お会計する物がありません'); return; }
+  let d = getDraft('okaikei');
+  if (!d) { d = { t: uid(), doc: 'okaikei', stage: 'staff', x: { shown: false, now: false, pen: false, paidAt: '', snap: null }, signer: 'ご本人', sign: '', strokes: [], email: (p.t && p.t.email) || (p.k && p.k.email) || C.email || '', marked: false }; }
+  cur = d; saveDraft('okaikei', d); view = 'okaikei'; render(); window.scrollTo(0, 0);
+}
+function renderOkaikei() {
+  const d = cur, x = d.x, p = okParts(), t = p.t, k = p.k;
+  if (!t && !k) { ls.del(kd('okaikei')); view = 'docs'; return renderDocs(); }
+  // お客様に見せたあとで追加・買取の中身が変わった → 施工者の画面からやり直す
+  if (d.stage === 'cust' && x.snap && (x.snap.T !== p.T || x.snap.K !== p.K)) { d.stage = 'staff'; d.sign = ''; d.strokes = []; x.shown = false; x.pen = false; saveDraft('okaikei', d); toast('追加か買取の中身が変わったので、お会計をやり直します'); }
+  const units = k ? k.x.units.length : 0;
+  if (d.stage !== 'cust') {
+    const rowT = t ? `<tr><th>受け取る</th><td>追加の工事代<span class="company">株式会社AiCON</span></td><td class="amount">${k && p.net < 0 ? '− ' : ''}${yen(p.T)}</td></tr>` : '';
+    const rowK = k ? `<tr><th>渡す</th><td>買取 ${units}台<span class="company">株式会社AR</span></td><td class="amount">${t && p.net >= 0 ? '− ' : ''}${yen(p.K)}</td></tr>` : '';
+    const netLabel = p.net > 0 ? 'お客様から受け取る(現金)' : p.net < 0 ? 'お客様に渡す(現金)' : '現金のやり取りはありません';
+    const btn = p.net > 0 ? yen(p.net) + ' を受け取りました' : p.net < 0 ? yen(-p.net) + ' をお渡ししました' : '現金のやり取りなしで進む';
+    app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button></div><h1 class="title">お会計</h1>
+      <section class="settlement" aria-label="お会計の計算"><table class="ledger"><tbody>${p.net >= 0 ? rowT + rowK : rowK + rowT}</tbody></table>
+        <div class="net"><h3>${netLabel}</h3><p class="amount">${yen(Math.abs(p.net))}</p></div></section>
+      <p class="document-note">${t && k ? `書類は全額のまま別々に作ります(${p.net >= 0 ? `領収書 ${yen(p.T)}・買取 ${yen(p.K)}` : `買取 ${yen(p.K)}・領収書 ${yen(p.T)}`})。` : ''}${k ? '次の画面で、売る方にタッチペンでご署名をいただきます。' : '次の画面を、お客様に見せます。'}</p>
+      ${t ? `<section class="sec"><h2 class="h2">領収書の宛名</h2><input id="okaddr" value="${esc(t.x.addressee || '')}" aria-label="領収書の宛名"></section>` : ''}
+      <div class="help-links">${p.net >= 0 && t ? '<button class="text-button" data-act="okhelp" data-v="nocash">現金が無い・足りないお客様</button><button class="text-button" data-act="okhelp" data-v="diff">額が違う・おつりが無い</button>' : '<button class="text-button" data-act="okhelp" data-v="nogive">渡す現金が無い</button><button class="text-button" data-act="okhelp" data-v="diff">額が違う</button>'}</div>
+      ${x.help === 'nocash' ? `<div class="card warn"><p>カスタマーへ電話してください。カスタマーが請求のリンクを送ります。追加は「取りやめ」で閉じます${k ? '(買取はそのまま進め、買取の全額を現金でお渡しします)' : ''}。</p><div class="btns"><button class="btn ghost" data-act="open" data-doc="tsuika">追加を取りやめにする</button></div></div>` : ''}
+      ${x.help === 'diff' ? '<div class="card warn"><p>お金を受け渡す前に、カスタマーへ電話してください。額はこの画面で変えられません。</p></div>' : ''}
+      ${x.help === 'nogive' ? '<div class="card warn"><p>カスタマーへ電話してください。決まるまで、お会計は終わりません。</p></div>' : ''}
+      </div>` + foot('okgo', btn, true);
+    const ad = $('#okaddr'); if (ad) ad.oninput = () => { t.x.addressee = ad.value; t.x.addresseeEdited = ad.value !== (C.name || ''); saveDraft('tsuika', t); };
+    return;
+  }
+  // お客様に見せる控え(お客様が撮れる・電波が無くても出る)
+  const day = new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' });
+  let sum;
+  if (t && k) sum = `<p class="receipt-equation">${p.net >= 0 ? `お受け取り ${yen(p.T)} − 買取 ${yen(p.K)}` : `買取 ${yen(p.K)} − お受け取り ${yen(p.T)}`}</p>
+      <p class="receipt-net">= ${p.net === 0 ? '<span class="statement">現金のやり取りはありません</span>' : `差額 <span class="amount">${yen(Math.abs(p.net))}</span> <span class="statement">${p.net > 0 ? 'を現金で受け取りました' : 'を現金でお渡ししました'}</span>`}</p>
+      <p class="consent">${esc(consentText(p.K, p.off))}</p>`;
+  else if (t) sum = `<p class="receipt-net">追加工事代 <span class="amount">${yen(p.T)}</span> <span class="statement">を現金で受け取りました</span></p>`;
+  else sum = `<p class="receipt-net">買取代金 <span class="amount">${yen(p.K)}</span> <span class="statement">を現金でお渡ししました</span></p>`;
+  const paperT = t ? `<section class="paper"><h3>領収書</h3><p class="to">${esc(t.x.addressee || '')} 様</p><p class="paper-amount">${yen(p.T)}</p><p class="tax">(税込・うち消費税 ${yen(taxIn(p.T))})</p>
+      <p class="detail">但し エアコン追加工事代として</p><p class="detail">${k ? `内訳 現金 ${yen(p.T - p.off)}・買取代金との差し引き ${yen(p.off)}` : '現金で受け取りました'}</p><p class="detail">株式会社AiCON 担当 ${esc(me().name)}</p><p class="registration">AiCONは適格請求書発行事業者の登録をしていません</p></section>` : '';
+  const paperK = k ? `<section class="paper"><h3>買取代金</h3><p class="paper-amount">${yen(p.K)}</p><ul class="sum">${k.x.units.map((u, i) => `<li><span>${yen(u.price)}</span>${i + 1}台目 ${esc(u.maker)} ${esc(u.model)}<em class="plain">${esc(['室内機', '室外機', 'リモコン'].filter(z => u.parts[z]).join('・'))}${u.year ? '・' + u.year + '年製' : ''}</em></li>`).join('')}</ul>
+      <p class="detail">${t ? (p.off === p.K ? '追加工事代のお支払いに充てました(現金のお渡しはありません)' : `うち ${yen(p.off)} は追加工事代のお支払いに充て、現金で ${yen(p.K - p.off)} をお渡ししました`) : '現金でお渡ししました'}</p><p class="detail">買い手 ${esc((C.buyer || {}).name || '株式会社AR')}</p>
+      <div class="oath"><b>私は、以下の内容を確認し、すべてに同意します。</b>${(C.oath || []).map(z => `<p>・${esc(z)}</p>`).join('')}</div>
+      <p class="agree">私は、上記内容および買取金額に同意し、買取代金を確かに受領しました。</p></section>` : '';
+  const sign = k ? `<section class="sign-area"><h2 class="h2">売る方ご本人のご署名(タッチペンで)</h2>${t ? '<p class="sign-note">このご署名1回で、買取の書類と、上の「追加工事代に充てる」同意の両方にご署名いただいたことになります。</p>' : ''}
+      <button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>ここを押して、ご署名ください</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}
+      <div class="staff">${chk('x.pen', x.pen, '(施工者が押す)タッチペンで書いてもらいました。指では書いてもらっていません', { keep: 1 })}</div></section>` : '';
+  const hasCheck = (C.docs || []).indexOf('check') >= 0;
+  const ok = x.shown && mailOk(d) && (!k || (d.sign && x.pen));
+  const label = !mailOk(d) ? 'メールアドレスを入れてください' : k && !d.sign ? 'ご署名をお願いします' : k && !x.pen ? 'タッチペンの確かめを押してください' : !x.shown ? '先に、お客様に見せてください' : 'この内容で送る';
+  app.innerHTML = `<div class="view cust"><div class="bar-top"><button class="link" data-act="okback">‹ 施工者の画面に戻る</button></div><h1 class="title big">お会計の控え</h1>
+    <div class="cust-head"><div>${esc(C.name ? C.name + ' 様' : '')}　${esc(day)}</div></div>
+    <section class="receipt-summary">${sum}</section>${paperT}${paperK}${sign}
+    <p class="small muted">受付番号 ${esc(d.t.slice(0, 8))}(書類番号はメールでお知らせします)。お客様がこの画面を撮れます。電波が無くても出ます。</p>
+    ${custMail(d)}
+    <section class="sec staff">${chk('x.shown', x.shown, '(施工者が押す)お客様にこの画面を見せた・撮ってもらった', { keep: 1 })}${t ? chk('x.now', x.now, 'お客様が、今すぐメールで欲しいと言った(言われた時だけ)', { keep: 1 }) : ''}
+    <p class="small muted">${t ? (x.now ? '領収書の控えを今すぐメールで送ります。' : hasCheck ? '領収書の控えは、作業完了チェック表といっしょに1通のメールで届きます。' : '領収書の控えは、「これで終わる」を押した時に1通のメールで届きます。') : ''}${k ? '買取の控えは、株式会社ARから別のメールで届きます。' : ''}</p></section></div>` + foot('oksend', label, ok);
+  bindMail(d);
+}
+function okSubmit() {
+  if (busy) return;
+  const d = cur, x = d.x, p = okParts(), at = new Date().toISOString();
+  if (!x.snap || x.snap.T !== p.T || x.snap.K !== p.K) { d.stage = 'staff'; saveDraft('okaikei', d); toast('中身が変わったので、お会計をやり直します'); return render(); }
+  const rec = { id: d.t, tsuika: p.T, kaitori: p.K, net: p.net, at: at, paidAt: x.paidAt || at };
+  if (p.t) { const t = p.t; t.x.received = p.T - p.off; t.x.shown = true; t.x.now = !!x.now; t.x.paidAt = rec.paidAt; t.x.okaikei = rec; if (p.k && p.off) t.x.consentSign = d.sign; t.email = d.email; t.emailEdited = d.email !== (C.email || ''); saveDraft('tsuika', t); if (!queue('tsuika', t)) return; }
+  if (p.k) { const k = p.k; k.x.handedAt = rec.paidAt; k.x.pen = true; k.x.okaikei = rec; k.sign = d.sign; k.strokes = d.strokes; k.signAspect = d.signAspect; k.signer = 'ご本人'; k.signedAt = d.signedAt || at; k.marked = d.marked; k.email = d.email; k.emailEdited = d.email !== (C.email || ''); saveDraft('kaitori', k); if (!queue('kaitori', k)) return; }
+  ls.set('gs_okaikei_' + P, okRecs().concat([{ at: at, T: p.T, K: p.K, net: p.net }]).slice(-10));
+  ls.del(kd('okaikei'));
+  busy = true; view = 'docs'; cur = null;
+  app.innerHTML = `<div class="view center"><h1 class="title">${navigator.onLine ? '送っています…' : '送信待ちに入れました'}</h1><p class="muted">${navigator.onLine ? '' : '電波が戻ると送ります。お客様には「メールで控えが届きます」とお伝えください。'}</p></div>`;
+  flush().then(() => { busy = false; const left = outbox().filter(z => z.p === P && !z.hold).length;
+    app.innerHTML = `<div class="view center"><h1 class="title">${left ? '送信待ちに入れました' : '受け付けました'}</h1><p class="muted">${left ? '電波が戻ると送ります。' : 'お会計を記録しました。'}次は${steps().indexOf('check') >= 0 ? '④作業完了チェック表' : '「これで終わる」'}です。</p><button class="btn ghost" data-act="back">今日やることへ</button></div>`; });
+}
+// 再訪: 「これで終わる」= たまった書類のメールを1通で送る合図(総括の決め12/16)
+async function doOwari() {
+  if (outbox().some(z => z.p === P)) { toast('送信待ちがあります。電波のある所で、先に送ってください'); return flush(); }
+  if (!navigator.onLine) { toast('電波のある所で押してください'); return; }
+  let r; try { r = await call({ a: 'owari', p: P, k: K, v: APP_VER }, 120000); } catch (e) { toast('窓口に届きません。もう一度押してください'); return; }
+  if (!r || !r.ok) { toast((r && r.error) || '送れませんでした'); return; }
+  ls.set('gs_owari_' + P, new Date().toISOString()); render(); toast(r.n ? '書類のメールを送りました' : '送るメールはありませんでした');
+}
+// ①②の「なし」は、その場で記録する(あとで「直す」から「あり」にもできる)
+function answerNone(doc) {
+  if (!me().name) { needName = true; renderDocs(); const w = $('#who'); if (w) { w.scrollIntoView({ block: 'center' }); w.focus(); } return; }
+  if (outbox().some(z => z.p === P && z.doc === doc)) { toast('この書類は送信待ちです。電波が戻ると送ります'); return; }
+  const d = newDraft(doc); d.x.mode = 'none'; d.signedAt = new Date().toISOString(); if (recOf(doc)) d.fix = true;
+  if (!queue(doc, d)) return;
+  toast('「' + STEPNAME[doc] + ' なし」を記録しました'); render(); flush();
+}
 
 // お金の書類のボタン
 document.addEventListener('click', e => {
@@ -631,10 +821,7 @@ document.addEventListener('click', e => {
     case 'tsmode': x.mode = b.dataset.v; return go();
     case 'tsnone': x.mode = 'none'; d.signedAt = now(); return submit();
     case 'tsedit': clearSign(d); x.stage = 'edit'; x.agreedAt = ''; return go();
-    case 'tsagree': { const T = MONEY.tsuika.total(x); if (T >= 100000 && !confirm('合計が10万円以上です。カスタマーに電話しましたか')) return; x.agreedAt = d.signedAt || now(); x.stage = 'agreed'; view = 'tsuika'; return go(); }
-    case 'tspay': x.stage = 'pay'; return go();
-    case 'tsreceipt': x.stage = 'receipt'; x.paidAt = now(); x.addresseeEdited = x.addressee !== (C.name || ''); return go();
-    case 'tsback': x.stage = 'pay'; return go();
+    case 'tsagree': { const T = MONEY.tsuika.total(x); if (T >= 100000 && !confirm('合計が10万円以上です。カスタマーに電話しましたか')) return; x.agreedAt = d.signedAt || now(); x.stage = 'agreed'; saveDraft(d.doc, d); view = 'docs'; render(); window.scrollTo(0, 0); toast('同意をもらいました。作業のあと、③お会計へ'); return; }
     case 'tscancel': if (!confirm('この追加を取りやめにして記録しますか(お客様にメールは出ません)')) return; x.mode = 'cancel'; return submit();
     case 'hksigned': x.stage = 'signed'; view = 'henkin'; return go();
     case 'hkhand': x.handedAt = now(); x.stage = 'receipt'; return go();
@@ -642,8 +829,7 @@ document.addEventListener('click', e => {
     case 'kdel': x.units.splice(+b.dataset.i, 1); return go();
     case 'kunread': x.units[+b.dataset.i].model = '読めない'; return go();
     case 'ktnone': x.mode = 'none'; d.signedAt = now(); return submit();
-    case 'ktsigned': x.stage = 'signed'; view = 'kaitori'; return go();
-    case 'kthand': x.handedAt = now(); return submit();
+    case 'ktready': x.stage = 'ready'; saveDraft(d.doc, d); view = 'docs'; render(); window.scrollTo(0, 0); toast('入力しました。ご署名は③お会計で'); return;
     case 'mtab': x.tab = +b.dataset.i; return go();
     case 'mplan': x.plans.push({ name: ['A案', 'B案', 'C案'][x.plans.length], rooms: [MONEY.mitsumori.room()] }); x.tab = x.plans.length - 1; return go();
     case 'mcopy': { const p = JSON.parse(JSON.stringify(x.plans[x.tab || 0])); p.name = ['A案', 'B案', 'C案'][x.plans.length]; x.plans.push(p); x.tab = x.plans.length - 1; return go(); }
@@ -658,6 +844,14 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   const a = b.dataset.act, d = cur;
   if (a === 'open') return openDoc(b.dataset.doc);
+  if (a === 'ans') return b.dataset.v === 'yes' ? openDoc(b.dataset.doc, { mode: b.dataset.doc === 'tsuika' ? 'paid' : 'buy' }) : answerNone(b.dataset.doc);
+  if (a === 'more') return openDoc('tsuika', { more: true, mode: 'paid' });
+  if (a === 'okaikei') return openOkaikei();
+  if (a === 'owari') return doOwari();
+  if (a === 'okgo') { const p = okParts(); d.stage = 'cust'; d.x.snap = { T: p.T, K: p.K }; d.x.paidAt = new Date().toISOString(); d.x.help = ''; saveDraft('okaikei', d); render(); window.scrollTo(0, 0); return; }
+  if (a === 'okback') { d.stage = 'staff'; saveDraft('okaikei', d); render(); return; }
+  if (a === 'okhelp') { d.x.help = d.x.help === b.dataset.v ? '' : b.dataset.v; saveDraft('okaikei', d); return render(); }
+  if (a === 'oksend') return okSubmit();
   if (a === 'back') { view = 'docs'; return render(); }
   if (a === 'flush') return flush();
   if (a === 'ok' || a === 'ng') { const it = d.items[+b.dataset.i], v = a === 'ok'; if (it.ok !== v) clearSign(d); it.ok = v; if (v) it.why = ''; saveDraft('check', d); render(); if (!v) { const w = document.querySelector(`input.why[data-i="${b.dataset.i}"]`); w && w.focus(); } return; }
@@ -691,9 +885,9 @@ function submit() {
     const sent = ls.get('gs_done_' + P, []).filter(x => x.doc === d.doc).slice(-1)[0];
     if (sent && !outbox().some(x => x.t === d.t)) {
       const rec = sent.mail === 'なし', cw = sent.mail === 'カスタマー待ち', bw = sent.mail === 'まとめ待ち';
-      app.innerHTML = `<div class="view center"><h1 class="title">${rec ? '記録しました' : '受け付けました'}</h1><p>${esc(sent.no)}</p><p class="muted">${rec ? 'メールは出ません。' : bw ? '控えのPDFは、作業完了チェック表といっしょに1通のメールで届きます(チェック表が無い時は2時間後に届きます)。' : cw ? '金額が空の行があるので、カスタマーが金額を入れてからお客様へ送ります。' : d.noMail ? 'メールが無いので、控えはカスタマーから郵送します。' : '控えのPDFは、このあと数分(遅くとも10分ほど)でメールに届きます。届かない時は、迷惑メールのフォルダもご覧ください。'}</p><button class="btn ghost" data-act="back">書類の一覧へ</button></div>`;
+      app.innerHTML = `<div class="view center"><h1 class="title">${rec ? '記録しました' : '受け付けました'}</h1><p>${esc(sent.no)}</p><p class="muted">${rec ? 'メールは出ません。' : bw ? '控えのPDFは、作業完了チェック表といっしょに1通のメールで届きます(チェック表が無い時は2時間後に届きます)。' : cw ? '金額が空の行があるので、カスタマーが金額を入れてからお客様へ送ります。' : d.noMail ? 'メールが無いので、控えはカスタマーから郵送します。' : '控えのPDFは、このあと数分(遅くとも10分ほど)でメールに届きます。届かない時は、迷惑メールのフォルダもご覧ください。'}</p><button class="btn ghost" data-act="back">今日やることへ</button></div>`;
     } else if (outbox().some(x => x.t === d.t && !x.hold)) {
-      app.innerHTML = `<div class="view center"><h1 class="title">送信待ちに入れました</h1><p class="muted">電波が戻ると送ります。お客様には「控えのPDFがメールで届きます」とお伝えください。</p><p class="small muted">Notionで「完了」を押す前に、電波のある所でこの画面を開いて、送信待ちが無い事を見てください。</p><button class="btn ghost" data-act="back">書類の一覧へ</button></div>`;
+      app.innerHTML = `<div class="view center"><h1 class="title">送信待ちに入れました</h1><p class="muted">電波が戻ると送ります。お客様には「控えのPDFがメールで届きます」とお伝えください。</p><p class="small muted">Notionで「完了」を押す前に、電波のある所でこの画面を開いて、送信待ちが無い事を見てください。</p><button class="btn ghost" data-act="back">今日やることへ</button></div>`;
     } else render();
   });
 }
