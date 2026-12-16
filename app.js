@@ -187,7 +187,7 @@ function renderDocs() {
       <div class="field" id="whoOther" ${m.name && list.concat(C.staff || []).indexOf(m.name) < 0 ? '' : 'hidden'}><input id="whoName" placeholder="名前" value="${esc(m.name && list.concat(C.staff || []).indexOf(m.name) < 0 ? m.name : '')}"></div></section>`;
     body += `<section class="sec"><h2 class="h2">書類</h2>` + C.docs.map(doc => {
       const dr = getDraft(doc), q = ob.filter(x => x.doc === doc), sent = made.filter(x => x.doc === doc).map(x => x.no).concat(done.filter(x => x.doc === doc).map(x => x.no));
-      const st = q.length ? (q[0].hold === 'already' ? '確かめが要ります' : q[0].hold ? '送れていません' : '送信待ち') : dr ? '書きかけ' : uniq(sent).length ? '受け付けました ' + uniq(sent).join('・') : '';
+      const st = q.length ? (q[0].hold === 'already' ? '確かめが要ります' : q[0].hold ? '送れていません' : '送信待ち') : dr ? '書きかけ' : uniq(sent).length ? '受け付けました ' + uniq(sent).slice(-1)[0] + (uniq(sent).length > 1 ? ' ほか' + (uniq(sent).length - 1) + '件' : '') : '';
       return `<button class="row" data-act="open" data-doc="${doc}"><span>${DOCNAME[doc]}</span><span class="st">${esc(st)}</span></button>` + q.map(x => x.hold ? holdHtml(x) : '').join('');
     }).join('') + `</section>`;
   }
