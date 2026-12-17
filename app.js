@@ -401,18 +401,18 @@ function renderCust() {
     ${sum}
     ${doc === 'check' ? '<p class="agree">上記内容を確認し、工事完了を確認しました。</p>' : ''}
     <section class="sec"><h2 class="h2">控えのPDFのお送り先</h2>
-      ${d.noMail ? `<p>メールなし(後日、郵送でお届けします)</p><button class="link" data-act="mailyes">メールで受け取る</button>`
+      ${d.noMail ? `<p>メールなし(後日、郵送にてお届けいたします)</p><button class="link" data-act="mailyes">メールで受け取る</button>`
       : `<div class="mail">${d.editMail || !d.email ? `<input id="mail" type="email" inputmode="email" autocomplete="off" placeholder="メールアドレス" value="${esc(d.email)}">` : `<b>${esc(d.email)}</b><button class="link" data-act="mailedit">直す</button>`}</div>
-         <p class="small muted">まちがいが無いか、ご確認ください。</p>${d.email ? '' : '<button class="link" data-act="nomail">メールが無い方</button>'}`}
+         <p class="small muted">お間違いがないか、ご確認をお願いいたします。</p>${d.email ? '' : '<button class="link" data-act="nomail">メールアドレスをお持ちでない方</button>'}`}
     </section>
     <section class="sec"><h2 class="h2">ご署名いただく方</h2><div class="chips">${['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'].map(s => `<button data-act="signer" data-v="${s}" class="${d.signer === s ? 'sel' : ''}">${s}</button>`).join('')}</div>
       ${d.signer === 'その他' ? `<input id="sname" placeholder="ご関係(例 ご親戚・管理会社の方)" value="${esc(d.signerName || '')}">` : ''}
-      <p class="small muted">賃貸で、管理会社・オーナーの方がご注文の時は、立ち会った「お住まいの方」がご署名ください。控えのPDFは、ご注文の方のメールに届きます。</p>
+      <p class="small muted">賃貸で、管理会社・オーナーの方がご注文の場合は、お立ち会いの「お住まいの方」にご署名をお願いいたします。控えのPDFは、ご注文の方のメールアドレスへお送りいたします。</p>
       ${noSign ? `<div class="card warn"><p>${esc(d.signer)}: <input id="swhy" placeholder="理由(必ず)" value="${esc(d.signerWhy || '')}"></p><button class="link" data-act="signer" data-v="">署名をもらう</button></div>` : ''}
-      ${!noSign && d.signer ? `<button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>ここを押して、ご署名ください</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}` : ''}
+      ${!noSign && d.signer ? `<button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>こちらを押して、ご署名をお願いいたします</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}` : ''}
       ${noSign ? '' : `<button class="link small" data-act="nosignmenu">署名をもらえない時</button>${d.noSignMenu ? `<div class="card"><div class="chips"><button data-act="nosign" data-v="不在">お客様が不在(鍵を預かった等)</button><button data-act="nosign" data-v="署名なし">お客様が署名を断った</button></div></div>` : ''}`}
     </section>
-    <div class="foot"><button class="btn big" data-act="submit" ${ready ? '' : 'disabled'}>${ready ? '確認して送る' : 'ご署名をお願いします'}</button></div></div>`;
+    <div class="foot"><button class="btn big" data-act="submit" ${ready ? '' : 'disabled'}>${ready ? '確認して送る' : 'ご署名をお願いいたします'}</button></div></div>`;
   const ml = $('#mail'); if (ml) ml.oninput = () => { d.email = ml.value.trim(); d.emailEdited = d.email !== (C.email || ''); saveDraft(doc, d); refreshFoot(); }, ml.onblur = () => { d.editMail = false; saveDraft(doc, d); render(); };
   const sn = $('#sname'); if (sn) sn.oninput = () => { d.signerName = sn.value; saveDraft(doc, d); refreshFoot(); };
   const sw = $('#swhy'); if (sw) sw.oninput = () => { d.signerWhy = sw.value; saveDraft(doc, d); refreshFoot(); };
@@ -546,17 +546,17 @@ document.addEventListener('change', e => {
 function custMail(d) {
   return `<section class="sec"><h2 class="h2">控えのPDFのお送り先</h2>
     <div class="mail">${d.editMail || !d.email ? `<input id="mail" type="email" inputmode="email" autocomplete="off" placeholder="メールアドレス" value="${esc(d.email)}">` : `<b>${esc(d.email)}</b><button class="link" data-act="mailedit">直す</button>`}</div>
-    <p class="small muted">まちがいが無いか、ご確認ください。</p></section>`;
+    <p class="small muted">お間違いがないか、ご確認をお願いいたします。</p></section>`;
 }
 function bindMail(d) { const ml = $('#mail'); if (ml) { ml.oninput = () => { d.email = ml.value.trim(); d.emailEdited = d.email !== (C.email || ''); saveDraft(d.doc, d); refreshFoot(); }; ml.onblur = () => { d.editMail = false; saveDraft(d.doc, d); render(); }; } }
 function custSign(d, roles, title) {
   return `<section class="sec"><h2 class="h2">${esc(title || 'ご署名いただく方')}</h2>${roles.length > 1 ? `<div class="chips">${roles.map(s => `<button data-act="signer" data-v="${s}" class="${d.signer === s ? 'sel' : ''}">${s}</button>`).join('')}</div>` : ''}
     ${d.signer === 'その他' ? inp('signerName', d.signerName, { ph: 'ご関係(例 ご親戚)', keep: 1 }) : ''}
-    ${d.signer ? `<button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>ここを押して、ご署名ください</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}` : ''}</section>`;
+    ${d.signer ? `<button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>こちらを押して、ご署名をお願いいたします</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}` : ''}</section>`;
 }
 const mailOk = d => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email || '');
 const signOk = d => d.signer && d.sign && (d.signer !== 'その他' || (d.signerName || '').trim());
-const custNeed = (d, mail) => mail && !mailOk(d) ? 'メールアドレスを入れてください' : !d.signer ? 'ご署名いただく方を選んでください' : 'ご署名をお願いします';
+const custNeed = (d, mail) => mail && !mailOk(d) ? 'メールアドレスをご入力ください' : !d.signer ? 'ご署名いただく方をお選びください' : 'ご署名をお願いいたします';
 const custTop = (title, d) => `<div class="view cust"><div class="bar-top"><button class="link" data-act="edit">‹ 施工者の画面に戻る</button></div><h1 class="title big">${esc(title)}</h1>
   <div class="cust-head"><div>${esc(C.no ? 'ご注文 #' + C.no : '')}</div><div>${esc(C.name ? C.name + ' 様' : '')}</div></div>`;
 const sumLines = (lines, disc) => `<ul class="sum">${lines.map(l => { const it = l.kind === 'free' ? null : priceOf(l.id), a = lineAmount(l); return `<li><span>${a == null ? '—' : yen(a)}</span>${esc(it ? it.name : l.name)}${l.qty > 1 && it ? ' ×' + l.qty : ''}${l.why ? `<em class="plain">${esc(l.why)}</em>` : ''}</li>`; }).join('')}${disc && disc.amount ? `<li><span>−${yen(disc.amount)}</span>値引き<em class="plain">${esc(disc.why)}</em></li>` : ''}</ul>`;
@@ -592,9 +592,9 @@ const MONEY = {
     },
     cust() {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x), ok = signOk(d) && mailOk(d);
-      app.innerHTML = custTop('追加工事のご確認', d) + `<p>作業の前に、追加の工事の内容と金額をご確認ください。</p>${sumLines(x.lines, x.discount)}
-        <div class="total"><span>合計(税込)</span><b>${yen(T)}</b><small>うち消費税 ${yen(taxIn(T))}・お支払いは現金</small></div>
-        <p class="agree">説明を受け、この内容と金額で工事を頼みます。</p><p class="small muted">お支払いは、作業のあとのお会計で${(C.docs || []).indexOf('kaitori') >= 0 ? '(古いエアコンの買取がある時は、差し引いた額で)' : ''}お願いします。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
+      app.innerHTML = custTop('追加工事のご確認', d) + `<p>作業の前に、追加工事の内容と金額をご確認くださいますようお願いいたします。</p>${sumLines(x.lines, x.discount)}
+        <div class="total"><span>合計(税込)</span><b>${yen(T)}</b><small>うち消費税 ${yen(taxIn(T))}・お支払いは現金にてお願いいたします</small></div>
+        <p class="agree">説明を受け、上記の内容と金額で工事を依頼します。</p><p class="small muted">お支払いは、作業後のお会計にてお願いいたします。${(C.docs || []).indexOf('kaitori') >= 0 ? '古いエアコンの買取がある場合は、買取代金を差し引いた額を頂戴いたします。' : ''}</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
       bindMail(d);
     },
   },
@@ -605,9 +605,9 @@ const MONEY = {
       const d = cur, x = d.x;
       let body = topBar(d) + `<h1 class="title">返金証明書</h1><p class="small muted">注文の時に払ってもらった物を現地で返す時に使います。その日にもらった追加をやめた・金額を間違えた時は、追加の訂正版にします。</p>`;
       if (x.stage === 'receipt') { // 返金の控えの画面(お客様が撮れる)
-        app.innerHTML = `<div class="view receipt"><div class="rc"><div class="rc-h">返金の控え</div><div class="rc-to">${esc(C.name || '')} 様</div><div class="rc-yen">${yen(x.amount)}</div><div class="rc-sub">現金でお返ししました</div>
+        app.innerHTML = `<div class="view receipt"><div class="rc"><div class="rc-h">返金の控え</div><div class="rc-to">${esc(C.name || '')} 様</div><div class="rc-yen">${yen(x.amount)}</div><div class="rc-sub">現金にてご返金いたしました</div>
           <div class="rc-row">${esc(x.reason)}${x.memo ? '・' + esc(x.memo) : ''}</div><div class="rc-row">${esc(new Date().toLocaleDateString('ja-JP'))}</div><div class="rc-row">株式会社AiCON 担当 ${esc(me().name)}</div><div class="rc-row small">受付番号 ${esc(d.t.slice(0, 8))}</div></div>
-          <p class="small muted">お客様がこの画面を撮れます。電波が無くても出ます。</p>
+          <p class="small muted">この画面は、お手元のスマートフォンで撮影していただけます。</p>
           <section class="sec staff">${chk('x.shown', x.shown, '(施工者が押す)お客様にこの画面を見せた・撮ってもらった', { keep: 1 })}${chk('x.now', x.now, 'お客様が、今すぐメールで欲しいと言った(言われた時だけ)', { keep: 1 })}
           <p class="small muted">${x.now ? '返金証明書のPDFを今すぐメールで送ります。' : '返金証明書のPDFは、作業完了チェック表といっしょに1通のメールで届きます。'}</p></section></div>` + foot('submit', x.shown ? 'この内容で送る' : '先に、お客様に見せてください', !!x.shown);
         return;
@@ -626,7 +626,7 @@ const MONEY = {
     cust() {
       const d = cur, x = d.x, ok = signOk(d) && mailOk(d);
       app.innerHTML = custTop('返金のご確認', d) + `<div class="total"><span>お返しする金額(現金)</span><b>${yen(x.amount)}</b><small>${esc(x.reason)}${x.memo ? '・' + esc(x.memo) : ''}</small></div>
-        <p class="agree">上記の金額を確かに受け取りました。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('hksigned', ok ? '署名しました' : custNeed(d, 1), ok);
+        <p class="agree">上記の金額を確かに受領しました。</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('hksigned', ok ? '署名しました' : custNeed(d, 1), ok);
       bindMail(d);
     }
   },
@@ -707,7 +707,7 @@ const MONEY = {
     cust() {
       const d = cur, x = d.x, M = MONEY.mitsumori;
       app.innerHTML = custTop('お見積もりのご確認', d) + x.plans.map(p => `<div class="total"><span>${esc(p.name)}</span><b>${yen(M.planTotal(p))}</b><small>${esc(p.rooms.map(r => (M.prod(r.productId) || {}).title).join(' / '))}</small></div>`).join('')
-        + `<p>見積書をメールでお送りします。ご注文は、メールの「この内容で注文する」からお願いします。有効期限は${C.estDays || 3}日です。</p>${custMail(d)}</div>` + foot('submit', mailOk(d) ? 'このメールに送る' : 'メールを入れてください', mailOk(d));
+        + `<p>御見積書をメールにてお送りいたします。ご注文は、メール内の「この内容で注文する」からお手続きをお願いいたします。有効期限は${C.estDays || 3}日間です。</p>${custMail(d)}</div>` + foot('submit', mailOk(d) ? 'このメールに送る' : 'メールを入れてください', mailOk(d));
       bindMail(d);
     }
   }
@@ -770,26 +770,26 @@ function renderOkaikei() {
   const day = new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' });
   let sum;
   if (t && k) sum = `<p class="receipt-equation">${p.net >= 0 ? `お受け取り ${yen(p.T)} − 買取 ${yen(p.K)}` : `買取 ${yen(p.K)} − お受け取り ${yen(p.T)}`}</p>
-      <p class="receipt-net">= ${p.net === 0 ? '<span class="statement">現金のやり取りはありません</span>' : `差額 <span class="amount">${yen(Math.abs(p.net))}</span> <span class="statement">${p.net > 0 ? 'を現金で受け取りました' : 'を現金でお渡ししました'}</span>`}</p>
+      <p class="receipt-net">= ${p.net === 0 ? '<span class="statement">現金のお受け渡しはございません</span>' : `差額 <span class="amount">${yen(Math.abs(p.net))}</span> <span class="statement">${p.net > 0 ? 'を現金にて領収いたしました' : 'を現金にてお支払いいたしました'}</span>`}</p>
       <p class="consent">${esc(consentText(p.K, p.off))}</p>`;
-  else if (t) sum = `<p class="receipt-net">追加工事代 <span class="amount">${yen(p.T)}</span> <span class="statement">を現金で受け取りました</span></p>`;
-  else sum = `<p class="receipt-net">買取代金 <span class="amount">${yen(p.K)}</span> <span class="statement">を現金でお渡ししました</span></p>`;
+  else if (t) sum = `<p class="receipt-net">追加工事代 <span class="amount">${yen(p.T)}</span> <span class="statement">を現金にて領収いたしました</span></p>`;
+  else sum = `<p class="receipt-net">買取代金 <span class="amount">${yen(p.K)}</span> <span class="statement">を現金にてお支払いいたしました</span></p>`;
   const paperT = t ? `<section class="paper"><h3>領収書</h3><p class="to">${esc(t.x.addressee || '')} 様</p><p class="paper-amount">${yen(p.T)}</p><p class="tax">(税込・うち消費税 ${yen(taxIn(p.T))})</p>
-      <p class="detail">但し エアコン追加工事代として</p><p class="detail">${k ? `内訳 現金 ${yen(p.T - p.off)}・買取代金との差し引き ${yen(p.off)}` : '現金で受け取りました'}</p><p class="detail">株式会社AiCON 担当 ${esc(me().name)}</p><p class="registration">AiCONは適格請求書発行事業者の登録をしていません</p></section>` : '';
+      <p class="detail">但し エアコン追加工事代として</p><p class="detail">${k ? `内訳 現金 ${yen(p.T - p.off)}・買取代金との差し引き ${yen(p.off)}` : '現金にて領収いたしました'}</p><p class="detail">株式会社AiCON 担当 ${esc(me().name)}</p><p class="registration">AiCONは適格請求書発行事業者の登録をしておりません</p></section>` : '';
   const paperK = k ? `<section class="paper"><h3>買取代金</h3><p class="paper-amount">${yen(p.K)}</p><ul class="sum">${k.x.units.map((u, i) => `<li><span>${yen(u.price)}</span>${i + 1}台目 ${esc(u.maker)} ${esc(u.model)}<em class="plain">${esc(['室内機', '室外機', 'リモコン'].filter(z => u.parts[z]).join('・'))}${u.year ? '・' + u.year + '年製' : ''}</em></li>`).join('')}</ul>
-      <p class="detail">${t ? (p.off === p.K ? '追加工事代のお支払いに充てました(現金のお渡しはありません)' : `うち ${yen(p.off)} は追加工事代のお支払いに充て、現金で ${yen(p.K - p.off)} をお渡ししました`) : '現金でお渡ししました'}</p><p class="detail">買い手 ${esc((C.buyer || {}).name || '株式会社AR')}</p>
+      <p class="detail">${t ? (p.off === p.K ? '追加工事代のお支払いに充当いたしました(現金でのお支払いはございません)' : `うち ${yen(p.off)} は追加工事代のお支払いに充当し、現金にて ${yen(p.K - p.off)} をお支払いいたしました`) : '現金にてお支払いいたしました'}</p><p class="detail">買い手 ${esc((C.buyer || {}).name || '株式会社AR')}</p>
       <div class="oath"><b>私は、以下の内容を確認し、すべてに同意します。</b>${(C.oath || []).map(z => `<p>・${esc(z)}</p>`).join('')}</div>
       <p class="agree">私は、上記内容および買取金額に同意し、買取代金を確かに受領しました。</p></section>` : '';
-  const sign = k ? `<section class="sign-area"><h2 class="h2">売る方ご本人のご署名(タッチペンで)</h2>${t ? '<p class="sign-note">このご署名1回で、買取の書類と、上の「追加工事代に充てる」同意の両方にご署名いただいたことになります。</p>' : ''}
-      <button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>ここを押して、ご署名ください</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}
+  const sign = k ? `<section class="sign-area"><h2 class="h2">売る方ご本人のご署名(タッチペンで)</h2>${t ? '<p class="sign-note">こちらのご署名1回で、買取の書類と、上記の「追加工事代に充てる」ことへのご同意の両方にご署名いただいたものといたします。</p>' : ''}
+      <button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>こちらを押して、ご署名をお願いいたします</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}
       <div class="staff">${chk('x.pen', x.pen, '(施工者が押す)タッチペンで書いてもらいました。指では書いてもらっていません', { keep: 1 })}</div></section>` : '';
   const hasCheck = (C.docs || []).indexOf('check') >= 0;
   const ok = x.shown && mailOk(d) && (!k || (d.sign && x.pen));
-  const label = !mailOk(d) ? 'メールアドレスを入れてください' : k && !d.sign ? 'ご署名をお願いします' : k && !x.pen ? 'タッチペンの確かめを押してください' : !x.shown ? '先に、お客様に見せてください' : 'この内容で送る';
+  const label = !mailOk(d) ? 'メールアドレスをご入力ください' : k && !d.sign ? 'ご署名をお願いいたします' : k && !x.pen ? 'タッチペンの確かめを押してください' : !x.shown ? '先に、お客様に見せてください' : 'この内容で送る';
   app.innerHTML = `<div class="view cust"><div class="bar-top"><button class="link" data-act="okback">‹ 施工者の画面に戻る</button></div><h1 class="title big">お会計の控え</h1>
     <div class="cust-head"><div>${esc(C.name ? C.name + ' 様' : '')}　${esc(day)}</div></div>
     <section class="receipt-summary">${sum}</section>${paperT}${paperK}${sign}
-    <p class="small muted">受付番号 ${esc(d.t.slice(0, 8))}(書類番号はメールでお知らせします)。お客様がこの画面を撮れます。電波が無くても出ます。</p>
+    <p class="small muted">受付番号 ${esc(d.t.slice(0, 8))}(書類番号はメールにてお知らせいたします)。この画面は、お手元のスマートフォンで撮影していただけます。</p>
     ${custMail(d)}
     <section class="sec staff">${chk('x.shown', x.shown, '(施工者が押す)お客様にこの画面を見せた・撮ってもらった', { keep: 1 })}${t ? chk('x.now', x.now, 'お客様が、今すぐメールで欲しいと言った(言われた時だけ)', { keep: 1 }) : ''}
     <p class="small muted">${t ? (x.now ? '領収書の控えを今すぐメールで送ります。' : hasCheck ? '領収書の控えは、作業完了チェック表といっしょに1通のメールで届きます。' : '領収書の控えは、「これで終わる」を押した時に1通のメールで届きます。') : ''}${k ? '買取の控えは、株式会社ARから別のメールで届きます。' : ''}</p></section></div>` + foot('oksend', label, ok);
