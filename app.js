@@ -707,7 +707,7 @@ const MONEY = {
     cust() {
       const d = cur, x = d.x, M = MONEY.mitsumori;
       app.innerHTML = custTop('お見積もりのご確認', d) + x.plans.map(p => `<div class="total"><span>${esc(p.name)}</span><b>${yen(M.planTotal(p))}</b><small>${esc(p.rooms.map(r => (M.prod(r.productId) || {}).title).join(' / '))}</small></div>`).join('')
-        + `<p>御見積書をメールにてお送りいたします。ご注文は、メール内の「この内容で注文する」からお手続きをお願いいたします。有効期限は${C.estDays || 3}日間です。</p>${custMail(d)}</div>` + foot('submit', mailOk(d) ? 'このメールに送る' : 'メールを入れてください', mailOk(d));
+        + `<p>お見積書をメールにてお送りいたします。ご注文は、メール内の「この内容で注文する」からお手続きをお願いいたします。有効期限は${C.estDays || 3}日間です。</p>${custMail(d)}</div>` + foot('submit', mailOk(d) ? 'このメールに送る' : 'メールを入れてください', mailOk(d));
       bindMail(d);
     }
   }
