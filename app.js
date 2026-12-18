@@ -663,8 +663,9 @@ const MONEY = {
       if (x.mode === 'none') { app.innerHTML = `<div class="view">${head()}${body}${foot('ktnone', '買取なしで記録する', true)}</div>`; return; }
       if (x.mode !== 'buy') { app.innerHTML = `<div class="view">${head()}${body}</div>`; return; }
       const c = x.checks, a = K_.age(x.seller.birth), y = new Date().getFullYear();
-      body += `<section class="sec"><h2 class="h2">買う前に</h2>${chk('x.checks.works', c.works, '冷える・動く機械です(冷えない・動かない機械は買いません)')}${chk('x.checks.home', c.home, '家庭用のエアコンです(業務用は画面で受けず、カスタマーへ)')}</section>`;
-      if (c.works && c.home) {
+      // 12/18 嵐さん「とりあえずいらない」→「冷えない・動かない機械は買いません」の確かめは外した(設計 6-1 の金属くずの件は総括へ)
+      body += `<section class="sec"><h2 class="h2">買う前に</h2>${chk('x.checks.home', c.home, '家庭用のエアコンです(業務用は画面で受けず、カスタマーへ)')}</section>`;
+      if (c.home) {
         body += x.units.map((u, i) => { const b = 'x.units.' + i; return `<section class="sec unit"><h2 class="h2">${i + 1}台目${x.units.length > 1 ? `<button class="link small del" data-act="kdel" data-i="${i}">消す</button>` : ''}</h2>
           <label class="photo">${u.photo ? `<img src="${u.photo}" alt="型番ラベル">` : '<span>型番ラベルを撮る(必ず)</span>'}<input type="file" accept="image/*" capture="environment" data-photo="${b}.photo"></label>
           ${sel(b + '.maker', u.maker, ['ダイキン', 'パナソニック', '三菱電機', '日立', '東芝', 'シャープ', '富士通ゼネラル', 'コロナ', 'アイリスオーヤマ', 'その他'], 'メーカー')}
@@ -688,7 +689,7 @@ const MONEY = {
     },
     ready(x) {
       const c = x.checks, sl = x.seller, a = MONEY.kaitori.age(sl.birth);
-      return c.works && c.home && /^(ご本人|同居)/.test(c.owner) && !c.suspicious && x.units.every(u => u.photo && u.maker && u.model && (u.parts.室内機 || u.parts.室外機 || u.parts.リモコン || u.parts.other) && u.price !== '')
+      return c.home && /^(ご本人|同居)/.test(c.owner) && !c.suspicious && x.units.every(u => u.photo && u.maker && u.model && (u.parts.室内機 || u.parts.室外機 || u.parts.リモコン || u.parts.other) && u.price !== '')
         && sl.name && sl.addr && sl.job && sl.tel && a >= 18;
     }
   },
