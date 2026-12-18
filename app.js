@@ -256,7 +256,7 @@ function renderDocs() {
   body += `<div class="list-heading"><h2>今日やること(上から順に)</h2><p class="progress">${nDone ? ss.length + 'つのうち' + nDone + 'つ終わり' : ss.length + 'つ・まだ始めていません'}</p></div><ol class="steps">`
     + ss.map((s, i) => stepHtml(s, sts[i], i, i === nextI, i > nextI && !done[i] && !((s === 'tsuika' || s === 'kaitori') && sts[i].k === 'todo'))).join('') + `</ol>`;
   if ((C.docs || []).indexOf('henkin') >= 0) body += `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>${stOf('henkin').k !== 'todo' ? `<p class="small muted">返金: ${esc(stLabel('henkin', stOf('henkin')))}</p>` : ''}`;
-  body += escapeHtmlBlock(inApp());
+  body += testResetHtml() + escapeHtmlBlock(inApp());
   app.innerHTML = `<div class="view">${head()}${body}</div>` + homeFoot(ss[nextI], sts[nextI]);
   bindWho();
 }
@@ -321,12 +321,22 @@ function homeFoot(s, st) {
   if (s === 'owari') return foot('owari', 'これで終わる(メールを送る)', true);
   return `<div class="foot"><button class="btn big" data-act="open" data-doc="${s}">${esc(STEPNAME[s])}を書く</button></div>`;
 }
+// 試しの行だけ: 最初からやり直す(窓口の試しの書類を片付け、この端末の覚えも消す)
+const testResetHtml = () => C.testCase ? '<div class="refund"><button class="text-button" data-act="testreset">試しを最初からやり直す</button></div>' : '';
+async function doTestReset() {
+  if (!confirm('試しの書類を片付けて、①からやり直しますか(お客様には何も届きません)')) return;
+  if (!navigator.onLine) { toast('電波のある所で押してください'); return; }
+  let r; try { r = await call({ a: 'testreset', p: P, k: K }, 60000); } catch (e) { toast('窓口に届きません。もう一度押してください'); return; }
+  if (!r || !r.ok) { toast((r && r.error) || 'やり直せませんでした'); return; }
+  try { Object.keys(localStorage).filter(k => k.indexOf(P) >= 0 && k !== 'gs_me' && k !== 'gs_me_last').forEach(k => localStorage.removeItem(k)); const ob = outbox().filter(x => x.p !== P); setOut(ob); } catch (e) {}
+  location.reload();
+}
 function renderFinish(ss, sts) {
   const mail = ss.some((s, i) => ['check', 'juryo', 'mitsumori', 'owari'].indexOf(s) >= 0 && sts[i].k === 'done');
   app.innerHTML = `<div class="view"><header class="finish-hero"><span class="check finish-check" aria-hidden="true"></span><h2>書類は全部終わりました</h2><p>${mail ? 'お客様へメールを送りました' : '記録しました'}</p></header>
     <div style="margin-top:20px">${head()}${personHtml()}</div><ol class="finish-results">${ss.map((s, i) => `<li><button class="finish-edit" ${s === 'okaikei' || s === 'owari' ? 'disabled' : `data-act="open" data-doc="${s}"`}><span class="number">${i + 1}</span><span>${esc(STEPNAME[s])}</span><span class="finish-value">${esc(stLabel(s, sts[i]))}</span><span class="check" aria-hidden="true"></span></button></li>`).join('')}</ol>
     ${(C.docs || []).indexOf('henkin') >= 0 ? `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>` : ''}
-    <p class="small muted">送ったメールが届かない時は、お客様に迷惑メールのフォルダも見てもらってください。直す時は、上の行を押します。</p>${escapeHtmlBlock(inApp())}</div>
+    <p class="small muted">送ったメールが届かない時は、お客様に迷惑メールのフォルダも見てもらってください。直す時は、上の行を押します。</p>${testResetHtml()}${escapeHtmlBlock(inApp())}</div>
     <div class="foot"><a class="btn big" href="https://www.notion.so/${esc(P)}">Notionに戻って「完了」を押す</a></div>`;
   bindWho();
 }
@@ -890,6 +900,7 @@ document.addEventListener('click', e => {
   if (a === 'more') return openDoc('tsuika', { more: true, mode: 'paid' });
   if (a === 'okaikei') return openOkaikei();
   if (a === 'owari') return doOwari();
+  if (a === 'testreset') return doTestReset();
   if (a === 'okgo') { const p = okParts(); d.stage = 'cust'; d.x.snap = { T: p.T, K: p.K }; d.x.paidAt = new Date().toISOString(); d.x.help = ''; saveDraft('okaikei', d); render(); window.scrollTo(0, 0); return; }
   if (a === 'okback') { d.stage = 'staff'; saveDraft('okaikei', d); render(); return; }
   if (a === 'okhelp') { d.x.help = d.x.help === b.dataset.v ? '' : b.dataset.v; saveDraft('okaikei', d); return render(); }
