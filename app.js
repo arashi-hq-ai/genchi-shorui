@@ -653,7 +653,7 @@ const MONEY = {
   // ── 買取(1台ずつ・売る方の確認まで。ペンの署名と現金は③お会計で・総括の決め12/16) ──
   kaitori: {
     unit: () => ({ photo: '', maker: '', model: '', serial: '', year: '', parts: { 室内機: true, 室外機: true, リモコン: true, other: '' }, state: '', why: '', price: '' }),
-    init: () => ({ mode: '', checks: { works: false, home: false, owner: '', suspicious: false }, units: [MONEY.kaitori.unit()], seller: { name: C.name || '', addr: C.addr || '', job: '', jobOther: '', birth: '', tel: '' }, pen: false, stage: 'edit', handedAt: '' }),
+    init: () => ({ mode: '', checks: { works: true, home: false, owner: '', suspicious: false }, units: [MONEY.kaitori.unit()], seller: { name: C.name || '', addr: C.addr || '', job: '', jobOther: '', birth: '', tel: '' }, pen: false, stage: 'edit', handedAt: '' }),
     age(b) { const m = String(b || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) return -1; const n = new Date(); let a = n.getFullYear() - +m[1]; if (n.getMonth() + 1 < +m[2] || (n.getMonth() + 1 === +m[2] && n.getDate() < +m[3])) a--; return a; },
     edit() {
       const d = cur, x = d.x, K_ = MONEY.kaitori;
@@ -667,7 +667,7 @@ const MONEY = {
       body += `<section class="sec"><h2 class="h2">買う前に</h2>${chk('x.checks.home', c.home, '家庭用のエアコンです(業務用は画面で受けず、カスタマーへ)')}</section>`;
       if (c.home) {
         body += x.units.map((u, i) => { const b = 'x.units.' + i; return `<section class="sec unit"><h2 class="h2">${i + 1}台目${x.units.length > 1 ? `<button class="link small del" data-act="kdel" data-i="${i}">消す</button>` : ''}</h2>
-          <label class="photo">${u.photo ? `<img src="${u.photo}" alt="型番ラベル">` : '<span>型番ラベルを撮る(必ず)</span>'}<input type="file" accept="image/*" capture="environment" data-photo="${b}.photo"></label>
+          
           ${sel(b + '.maker', u.maker, ['ダイキン', 'パナソニック', '三菱電機', '日立', '東芝', 'シャープ', '富士通ゼネラル', 'コロナ', 'アイリスオーヤマ', 'その他'], 'メーカー')}
           <div class="row2">${inp(b + '.model', u.model, { ph: '型番' })}<button class="btn ghost small" data-act="kunread" data-i="${i}">読めない</button></div>
           ${inp(b + '.serial', u.serial, { ph: '製造番号' })}${inp(b + '.year', u.year, { numeric: 1, re: 1, ph: '製造年(例 2019)' })}${u.year && y - u.year > 15 ? '<p class="field-err">製造から15年を超えています。買うかは今の決まりのまま</p>' : ''}
@@ -689,7 +689,7 @@ const MONEY = {
     },
     ready(x) {
       const c = x.checks, sl = x.seller, a = MONEY.kaitori.age(sl.birth);
-      return c.home && /^(ご本人|同居)/.test(c.owner) && !c.suspicious && x.units.every(u => u.photo && u.maker && u.model && (u.parts.室内機 || u.parts.室外機 || u.parts.リモコン || u.parts.other) && u.price !== '')
+      return c.home && /^(ご本人|同居)/.test(c.owner) && !c.suspicious && x.units.every(u => u.maker && u.model && (u.parts.室内機 || u.parts.室外機 || u.parts.リモコン || u.parts.other) && u.price !== '')
         && sl.name && sl.addr && sl.job && sl.tel && a >= 18;
     }
   },
