@@ -81,7 +81,7 @@ async function flush() {
         list[i].hold = 'error'; list[i].msg = (r && r.error) || '送れませんでした'; setOut(list);
       }
     }
-  } finally { flushing = false; render(); }
+  } finally { flushing = false; if (!app.querySelector('[data-wait]')) render(); } // 送った直後の画面(お預かりしました)は消さない
 }
 function queue(doc, d) {
   const body = {
@@ -825,9 +825,10 @@ function okSubmit() {
   if (p.k) { const k = p.k; k.x.handedAt = rec.paidAt; k.x.pen = true; k.x.okaikei = rec; k.sign = d.sign; k.strokes = d.strokes; k.signAspect = d.signAspect; k.signer = 'ご本人'; k.signedAt = d.signedAt || at; k.marked = d.marked; k.email = d.email; k.emailEdited = d.email !== (C.email || ''); saveDraft('kaitori', k); if (!queue('kaitori', k)) return; }
   ls.set('gs_okaikei_' + P, okRecs().concat([{ at: at, T: p.T, K: p.K, net: p.net }]).slice(-10));
   ls.del(kd('okaikei'));
-  busy = true; view = 'docs'; cur = null;
-  app.innerHTML = `<div class="view center"><h1 class="title">${navigator.onLine ? '送っています…' : '送信待ちに入れました'}</h1><p class="muted">${navigator.onLine ? '' : '電波が戻ると送ります。お客様には「メールで控えが届きます」とお伝えください。'}</p></div>`;
-  flush().then(() => { busy = false; const left = outbox().filter(z => z.p === P && !z.hold).length;
+  view = 'docs'; cur = null;
+  const nextStep = '次は' + (steps().indexOf('check') >= 0 ? '④作業完了チェック表' : '「これで終わる」') + 'です。';
+  pendingScreen(d.t, nextStep);
+  flush().then(() => { if (!stillWaiting(d.t)) return; const left = outbox().filter(z => z.p === P && !z.hold).length;
     app.innerHTML = `<div class="view center"><h1 class="title">${left ? '送信待ちに入れました' : '受け付けました'}</h1><p class="muted">${left ? '電波が戻ると送ります。' : 'お会計を記録しました。'}次は${steps().indexOf('check') >= 0 ? '④作業完了チェック表' : '「これで終わる」'}です。</p><button class="btn ghost" data-act="back">今日やることへ</button></div>`; });
 }
 // 再訪: 「これで終わる」= たまった書類のメールを1通で送る合図(総括の決め12/16)
@@ -915,15 +916,22 @@ document.addEventListener('click', e => {
     setOut(list); render(); return flush();
   }
 });
+// 送った直後の画面: すぐ「お預かりしました」を出す。書類は端末の送信待ちに入っているので、窓口の返事(8〜11秒)を待たずに次へ進める
+// (12/18 嵐さん「最後の送信に時間かかりすぎる」)。返事が来たら、まだこの画面を見ている時だけ「受け付けました」と番号に書きかえる
+function pendingScreen(tok, next) {
+  app.innerHTML = `<div class="view center" data-wait="${esc(tok)}"><h1 class="title">${navigator.onLine ? 'お預かりしました' : '送信待ちに入れました'}</h1><p class="muted">${navigator.onLine ? '送信は自動で続きます。この画面を閉じても、次へ進んでも大丈夫です。' : '電波が戻ると送ります。お客様には「控えのPDFがメールで届きます」とお伝えください。'}</p>${next ? `<p class="muted">${esc(next)}</p>` : ''}<button class="btn ghost" data-act="back">今日やることへ</button></div>`;
+}
+const stillWaiting = tok => !!app.querySelector('[data-wait="' + (window.CSS && CSS.escape ? CSS.escape(tok) : tok) + '"]');
 function submit() {
   if (busy) return; busy = true; // 2度押しを防ぐ(窓口でも通し札で1回だけ)
   const d = cur;
   if (!d.signedAt) d.signedAt = new Date().toISOString();
   if (!queue(d.doc, d)) { busy = false; return; }
   view = 'docs'; cur = null;
-  app.innerHTML = `<div class="view center"><h1 class="title">${navigator.onLine ? '送っています…' : '送信待ちに入れました'}</h1><p class="muted">${navigator.onLine ? '' : '電波が戻ると送ります。お客様には「メールで控えが届きます」とお伝えください。'}</p></div>`;
+  pendingScreen(d.t);
+  busy = false;
   flush().then(() => {
-    busy = false;
+    if (!stillWaiting(d.t)) return; // もう次へ進んだ
     const sent = ls.get('gs_done_' + P, []).filter(x => x.doc === d.doc).slice(-1)[0];
     if (sent && !outbox().some(x => x.t === d.t)) {
       const rec = sent.mail === 'なし', cw = sent.mail === 'カスタマー待ち', bw = sent.mail === 'まとめ待ち';
