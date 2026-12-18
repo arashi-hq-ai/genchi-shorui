@@ -29,8 +29,8 @@ let app = $('#app');
 function refreshFoot() {
   const real = app, tmp = document.createElement('div'); app = tmp;
   try { render(); } catch (e) {} finally { app = real; }
-  const nb = tmp.querySelector('.foot .btn'), ob = real.querySelector('.foot .btn');
-  if (nb && ob) { ob.disabled = nb.disabled; ob.textContent = nb.textContent; }
+  const nf = tmp.querySelector('.foot'), of = real.querySelector('.foot');
+  if (nf && of && nf.innerHTML !== of.innerHTML) of.innerHTML = nf.innerHTML;
 }
 
 let C = null;           // 案件の中身(窓口から・端末に覚えた物)
@@ -65,9 +65,9 @@ async function flush() {
       if (i < 0) continue;
       if (r && r.ok) {
         list.splice(i, 1); setOut(list);
-        const done = ls.get('gs_done_' + it.p, []); done.push({ doc: it.doc, no: r.no, at: new Date().toISOString(), mail: r.mail, test: r.test, mode: it.mode, amount: it.amount, n: it.n });
-        ls.set('gs_done_' + it.p, done.slice(-20));
-        ls.del('gs_draft_' + it.p + '_' + it.doc);
+        const done = ls.get('gs_done_' + it.p, []); done.push({ doc: it.doc, no: r.no, at: new Date().toISOString(), mail: r.mail, test: r.test, mode: it.mode, amount: it.amount, n: it.n, t: it.t, unit: it.unit, prepay: it.prepay, units: it.units });
+        ls.set('gs_done_' + it.p, done.slice(-30));
+        const dr = ls.get('gs_draft_' + it.p + '_' + it.doc, null); if (dr && dr.t === it.t) ls.del('gs_draft_' + it.p + '_' + it.doc); // 追加は1つの案件に何枚もある(同意の記録・お会計)。書いている別の追加の下書きは消さない
         if (it.p === P) toast(DOCNAME[it.doc] + 'を受け付けました(' + r.no + ')');
         // PDFとメールを作る頼み(待たない。失敗しても窓口の10分ごとのやり直しが作る)
         if (r.queued && r.mail !== 'なし') call({ a: 'finish', p: it.p, k: it.body.k, t: it.t }, 120000).catch(() => {});
@@ -83,19 +83,21 @@ async function flush() {
     }
   } finally { flushing = false; if (!app.querySelector('[data-wait]')) render(); } // 送った直後の画面(お預かりしました)は消さない
 }
-function queue(doc, d) {
+function queue(doc, d, opt) {
+  opt = opt || {};
   const body = {
     p: P, k: K, t: d.t, doc: doc, staff: me().name, dev: dev, signedAt: d.signedAt,
-    items: d.items, note: d.note, models: d.models,
+    items: d.items, note: d.note, models: d.models, units: d.units,
     signer: { role: d.signer, name: d.signerName || '', why: d.signerWhy || '' }, sign: d.sign || '',
     email: d.email, emailEdited: !!d.emailEdited, noMail: !!d.noMail, fix: !!d.fix, more: !!d.more,
     x: d.x ? JSON.parse(JSON.stringify(d.x)) : undefined // お金の書類の中身(窓口が計算し直す)
   };
   const list = outbox().filter(x => x.t !== d.t);
-  const mode = d.x && d.x.mode, amount = mode === 'none' ? 0 : doc === 'tsuika' ? MONEY.tsuika.total(d.x) : doc === 'kaitori' ? kaitoriTotalOf(d.x) : doc === 'henkin' ? +d.x.amount || 0 : '';
-  list.push({ t: d.t, p: P, doc: doc, label: label(), at: new Date().toISOString(), body: body, mode: mode, amount: amount, n: doc === 'kaitori' && d.x ? d.x.units.length : '' });
+  const mode = d.x && d.x.mode, amount = opt.amount != null ? opt.amount : mode === 'none' ? 0 : doc === 'tsuika' ? MONEY.tsuika.total(d.x) : doc === 'kaitori' ? kaitoriTotalOf(d.x) : doc === 'henkin' ? +d.x.amount || 0 : '';
+  list.push({ t: d.t, p: P, doc: doc, label: label(), at: new Date().toISOString(), body: body, mode: mode, amount: amount, n: doc === 'kaitori' && d.x ? d.x.units.length : '',
+    unit: doc === 'tsuika' && d.x ? +d.x.unit || 0 : undefined, prepay: doc === 'tsuika' && d.x ? !!d.x.prepay : undefined, units: d.units });
   if (!setOut(list)) { alert('スマホの空きが足りず、送信待ちに入れられませんでした。予備の紙で書いてください。'); return false; }
-  d.queued = true; saveDraft(doc, d);
+  if (!opt.noDraft) { d.queued = true; saveDraft(doc, d); }
   return true;
 }
 const label = () => C ? (C.no ? '#' + C.no : '番号なし') + (C.name ? ' ' + C.name.slice(0, 1) + '様' : '') : '';
@@ -156,7 +158,14 @@ function pruneLocal() {
   if (keep.length !== done.length) ls.set('gs_done_' + P, keep);
   const recent = keep.some(x => now - at(x.at) < 10 * 60e3);
   if (!recent && !made.some(m => (m.doc === 'tsuika' && m.mode === 'paid') || (m.doc === 'kaitori' && m.mode === 'buy'))) ls.del('gs_okaikei_' + P);
-  if (!recent && !made.some(m => m.doc === 'tsuika' || m.doc === 'henkin')) ls.del('gs_owari_' + P);
+  if (!recent && !made.some(m => m.doc === 'tsuika' || m.doc === 'henkin') && !C.visitEnd) ls.del('gs_owari_' + P);
+  // 同意ずみ(この端末で同意した物): 窓口でお会計・取りやめ・取り消しになった物は外す(送信待ちと、送ったばかりの物は残す)
+  const paidT = done.filter(x => x.t && (x.mode === 'paid' || x.mode === 'cancel')).map(x => x.t);
+  const ag = ls.get('gs_agreed_' + P, []), keepA = ag.filter(a => outbox().some(x => x.t === a.t) || made.some(m => m.t === a.t && m.mode === 'agreed') || (paidT.indexOf(a.t) < 0 && !made.some(m => m.t === a.t) && now - at(a.savedAt) < 10 * 60e3));
+  if (keepA.length !== ag.length) ls.set('gs_agreed_' + P, keepA);
+  // 前の版(v13まで)の下書きで、同意の署名まで済んで止まっている追加は、同意ずみの一覧へ移す
+  const od = ls.get(kd('tsuika'), null);
+  if (od && !od.queued && od.x && od.x.mode === 'paid' && od.x.stage === 'agreed' && od.sign) { if (od.x.unit == null || od.x.unit === '') od.x.unit = 0; agreeToList(od); }
 }
 function updateApp() {
   if (!('serviceWorker' in navigator)) return;
@@ -184,6 +193,7 @@ function render0() {
   if (view !== lastView) { hideToast(); lastView = view; } // 画面が変わったら、前の画面の知らせは消す
   if (!C.write && view !== 'docs') view = 'docs';
   if (view === 'docs' || !cur) return renderDocs();
+  if (view === 'tsitem') return renderItem();
   if (view === 'check') return renderCheck();
   if (view === 'juryo') return renderJuryo();
   if (view === 'okaikei') return renderOkaikei();
@@ -200,12 +210,147 @@ function steps() {
   const ds = C.docs || [];
   if (ds.indexOf('mitsumori') >= 0) return ['mitsumori'];
   if (ds.indexOf('juryo') >= 0) return ['juryo'];
-  const s = ds.filter(d => d === 'tsuika' || d === 'kaitori');
+  const later = isLater();
+  // 2回目からの訪問(日延べ): 前の訪問で済んだ事は「前回までに済んだ事」に出し、今日やる事だけを並べる
+  let s = ds.filter(d => d === 'tsuika' || d === 'kaitori');
+  if (later) s = s.filter(d => d === 'tsuika' ? tsSt().k !== 'todo' : kaitoriNow());
   if (s.length) s.push('okaikei');
-  if (ds.indexOf('check') >= 0) s.push('check'); else if (s.length) s.push('owari');
+  if (ds.indexOf('check') >= 0) { if (!later || !checkRecs().length || unitsLeft().length || checkNow() || workLeftAny()) s.push('check'); }
+  else if (s.length) s.push('owari');
   return s;
 }
 const atMs = v => { const t = /T/.test(v || '') ? new Date(v) : new Date(String(v || '').replace(' ', 'T') + '+09:00'); return isNaN(t) ? 0 : t.getTime(); };
+// ───── 日延べ・先払い(12/18 Fableの設計・総括OK) ─────
+// 追加は「同意」「お金」「作業」を分けて持つ。同意の署名の時に窓口へ同意の記録を送り、お会計の時に同じ通し札で続きを送る(番号は同じ)
+// 訪問の区切り = 「今日はここまで」「これで終わる」を押した時刻と、今日の0時の遅い方。区切りより前は「前回までに済んだ事」
+const NU = () => Math.max(1, +(C && C.units) || 1);
+const allUnits = () => Array.from({ length: NU() }, (_, i) => i + 1);
+const unitName = u => +u ? +u + '台目' : '全部の台';
+const tsShort = u => NU() > 1 ? '追加(' + unitName(u) + ')' : '追加';
+const tsLong = u => NU() > 1 ? '追加費用(' + unitName(u) + ')' : '追加費用';
+const jd = v => { const t = atMs(v); return t ? new Date(t + 9 * 3600e3) : null; };
+const md = v => { const d = jd(v); return d ? (d.getUTCMonth() + 1) + '/' + d.getUTCDate() : ''; };
+const hm = v => { const d = jd(v); return d ? String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') : ''; };
+const fam = n => String(n || '').split(/[\s　]+/)[0];
+function visitStart() {
+  const d = new Date(Date.now() + 9 * 3600e3), d0 = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 9 * 3600e3;
+  return Math.max(d0, atMs(C && C.visitEnd), atMs(ls.get('gs_owari_' + P, '')));
+}
+const allRecs = () => (C.made || []).concat(ls.get('gs_done_' + P, []));
+const isLater = () => allRecs().some(m => atMs(m.at) && atMs(m.at) < visitStart());
+const visitRecs = () => allRecs().filter(m => atMs(m.at) >= visitStart()).concat(outbox().filter(x => x.p === P));
+const agreedLocal = () => ls.get('gs_agreed_' + P, []);
+// 追加の一覧(窓口の一覧・この端末の同意・送った記録・送信待ちを、通し札で1つにまとめる)
+function tsItems() {
+  const m = {}, order = [];
+  const put = (t, o) => { if (!t) return; if (!m[t]) { m[t] = { t: t, unit: 0 }; order.push(t); } Object.keys(o).forEach(k => { if (o[k] !== undefined) m[t][k] = o[k]; }); };
+  (C.made || []).filter(x => x.doc === 'tsuika' && x.mode !== 'none').forEach(x => put(x.t || x.no, { no: x.no, unit: x.unit || 0, total: x.amount, at: x.at, by: x.by, mode: x.mode, prepay: !!x.prepay, refunded: !!x.refunded, ag: x.ag || undefined, agreedAt: x.ag ? x.ag.agreedAt : undefined }));
+  agreedLocal().forEach(a => { const s0 = m[a.t]; if (s0 && s0.mode !== 'agreed') return; put(a.t, { unit: a.unit, total: a.total, agreedAt: a.agreedAt, by: a.by, local: a, mode: 'agreed', at: s0 ? s0.at : a.agreedAt }); });
+  ls.get('gs_done_' + P, []).filter(x => x.doc === 'tsuika' && x.t && (x.mode === 'paid' || x.mode === 'cancel')).forEach(x => put(x.t, { mode: x.mode, no: x.no, total: x.amount, prepay: !!x.prepay, at: x.at, unit: x.unit }));
+  outbox().filter(x => x.p === P && x.doc === 'tsuika' && x.mode !== 'none').forEach(x => { const s0 = m[x.t]; put(x.t, { q: x, wait: x.hold ? 'hold' : 'wait', mode: x.mode === 'agreed' ? (s0 && s0.mode !== 'agreed' ? s0.mode : 'agreed') : x.mode, total: x.amount, unit: x.unit, prepay: x.mode === 'paid' ? !!x.prepay : undefined, at: s0 && s0.at || x.at, agreedAt: s0 && s0.agreedAt || (x.body && x.body.x && x.body.x.agreedAt) }); });
+  return order.map(t => m[t]).sort((a, b) => (+a.unit || 0) - (+b.unit || 0) || atMs(a.at) - atMs(b.at));
+}
+const goMap = () => ls.get('gs_go_' + P, {});
+const needsGo = it => it.mode === 'agreed' && atMs(it.agreedAt || it.at) < visitStart() && !(goMap()[it.t] && atMs(goMap()[it.t]) >= visitStart());
+const itemsNow = () => tsItems().filter(it => it.wait || it.mode === 'agreed' || atMs(it.at) >= visitStart() || (it.mode === 'paid' && workLeftOf(it) && !isLater()));
+const noneNow = doc => allRecs().some(x => x.doc === doc && x.mode === 'none' && atMs(x.at) >= visitStart()) || outbox().some(x => x.p === P && x.doc === doc && x.mode === 'none');
+const tsDraft = () => { const d = getDraft('tsuika'); return d && !d.queued && d.x && d.x.mode === 'paid' ? d : null; };
+function tsSt() {
+  const its = itemsNow(), dr = tsDraft();
+  const hq = its.find(it => it.wait === 'hold');
+  if (hq) return { k: 'hold', its: its, q: hq.q };
+  if (dr) return { k: 'draft', its: its, dr: dr };
+  if (its.some(needsGo)) return { k: 'go', its: its };
+  if (its.length) return { k: 'items', its: its };
+  const q = outbox().find(x => x.p === P && x.doc === 'tsuika' && x.mode === 'none');
+  if (q) return { k: q.hold ? 'hold' : 'wait', q: q, its: its };
+  if (noneNow('tsuika')) return { k: 'none', its: its };
+  return { k: 'todo', its: its };
+}
+function tsItemLabel(it) {
+  const y = yen(it.total);
+  if (it.mode === 'agreed') return '同意ずみ ' + y + (it.agreedAt || it.by ? '(' + [md(it.agreedAt || it.at), fam(it.by)].filter(Boolean).join(' ') + ')' : '') + '・お会計まだ' + (it.wait ? '(送信待ち)' : '');
+  if (it.mode === 'cancel') return '取りやめ(現金なし・カスタマーへ)' + (it.wait ? '(送信待ち)' : '');
+  if (it.wait) return '送信待ち ' + y + (it.prepay ? '(先にお預かり)' : '');
+  if (it.refunded) return '返金ずみ ' + y;
+  if (it.prepay && workLeftOf(it)) return 'お会計ずみ ' + y + '・作業はまだ(先にお預かり)';
+  return '受け付けました ' + y;
+}
+// ①の中身: 追加ごとに1行(2台の時は台ごと)
+function tsStepBody(st) {
+  let h = '';
+  st.its.forEach(it => {
+    const okish = !it.wait && it.mode !== 'cancel';
+    h += `<div class="status-row"><p class="result ${okish ? '' : 'wait'}">${okish ? '<span class="check" aria-hidden="true"></span>' : ''}<span>${NU() > 1 ? `<b class="item-name">${esc(unitName(it.unit))}</b> ` : ''}${esc(tsItemLabel(it))}${it.no ? ` <small>${esc(it.no)}</small>` : ''}</span></p>${it.mode === 'cancel' || it.refunded ? '' : `<button class="text-button change" data-act="tsitem" data-t="${esc(it.t)}">直す</button>`}</div>`;
+    if (needsGo(it)) h += `<div class="card go"><p>${esc(md(it.agreedAt || it.at))} ${esc(hm(it.agreedAt || it.at))} にお客様の同意をもらっています。中身と額が同じなら、署名は要りません。</p><div class="choices"><button class="choice" data-act="tsgo" data-t="${esc(it.t)}">このまま進む</button><button class="choice small-choice" data-act="tsfix" data-t="${esc(it.t)}">中身を直す(署名をもらい直します)</button></div></div>`;
+    if (it.wait === 'hold' && it.q) h += holdHtml(it.q);
+  });
+  if (st.dr) h += `<div class="status-row"><p class="result todo"><span>${NU() > 1 && st.dr.x.unit !== '' && st.dr.x.unit != null ? `<b class="item-name">${esc(unitName(st.dr.x.unit))}</b> ` : ''}書きかけ(お客様の同意はまだ)</span></p><button class="text-button change" data-act="open" data-doc="tsuika">続きを書く</button></div>`;
+  if (st.k === 'none') h += `<div class="status-row"><p class="result"><span class="check" aria-hidden="true"></span><span>なし</span></p><button class="text-button change" data-act="open" data-doc="tsuika">直す</button></div>`;
+  if ((st.k === 'wait' || st.k === 'hold') && st.q && !st.its.length) h += `<div class="status-row"><p class="result wait"><span>${st.k === 'hold' ? '送れていません' : '送信待ち(電波が戻ると送ります)'}</span></p></div>${st.k === 'hold' ? holdHtml(st.q) : ''}`;
+  if (!st.dr && (st.its.length || st.k === 'none')) h += `<button class="text-button more" data-act="more">もう1つ追加する</button>`;
+  return h;
+}
+// チェック表(台ごと): 窓口の一覧・送った記録・送信待ち
+function checkRecs() {
+  const r = [];
+  (C.made || []).filter(m => m.doc === 'check').forEach(m => r.push({ no: m.no, at: m.at, units: m.units || [], by: m.by }));
+  ls.get('gs_done_' + P, []).filter(x => x.doc === 'check').forEach(x => { if (!r.some(y => y.no === x.no)) r.push({ no: x.no, at: x.at, units: unitsSub(x.units) }); });
+  outbox().filter(x => x.p === P && x.doc === 'check').forEach(x => r.push({ at: x.at, units: unitsSub(x.units), wait: true }));
+  return r;
+}
+const unitsSub = us => (us || []).length && us.length < NU() ? us : [];
+const unitsAfter = us => allUnits().filter(u => unitsLeft().concat(unitsLeft().length ? [] : allUnits()).indexOf(u) >= 0 && us.indexOf(u) < 0);
+function coveredUnits(after) { const c = {}; checkRecs().filter(r => !after || atMs(r.at) >= atMs(after)).forEach(r => (r.units.length ? r.units : allUnits()).forEach(u => { c[u] = 1; })); return c; }
+const unitsLeft = () => { if (!checkRecs().length) return []; const c = coveredUnits(); return allUnits().filter(u => !c[u]); };
+const checkNow = () => checkRecs().some(r => r.wait || atMs(r.at) >= visitStart());
+const workLeftOf = it => { if (!it.prepay || it.refunded) return false; const c = coveredUnits(it.at); return +it.unit ? !c[it.unit] : Object.keys(c).length < NU(); };
+const workLeftAny = () => tsItems().some(it => it.mode === 'paid' && workLeftOf(it));
+function checkSt() {
+  const q = outbox().find(x => x.p === P && x.doc === 'check'), d = getDraft('check'), left = unitsLeft();
+  const recs = checkRecs().filter(r => !r.wait), now_ = recs.filter(r => atMs(r.at) >= visitStart()).slice(-1)[0];
+  if (q) return { k: q.hold ? 'hold' : 'wait', q: q, left: left };
+  if (d && !d.queued) return { k: 'draft', left: left };
+  if (now_) return { k: 'done', no: now_.no, units: now_.units, left: left };
+  if (recs.length && !left.length && !workLeftAny()) return { k: 'done', no: recs.slice(-1)[0].no, left: left };
+  return { k: 'todo', left: left };
+}
+const kaitoriNow = () => { const d = getDraft('kaitori'); return !!(d && !d.queued && d.x && d.x.mode) || outbox().some(x => x.p === P && x.doc === 'kaitori') || allRecs().some(x => x.doc === 'kaitori' && atMs(x.at) >= visitStart()); };
+function stepName(s) {
+  if (s === 'check' && NU() > 1) { const l = unitsLeft(); if (l.length) return STEPNAME.check + '(' + l.map(unitName).join('・') + ')'; }
+  return STEPNAME[s];
+}
+// 残り(今日はここまでの時に言う)
+function remain() {
+  const r = [];
+  unitsLeft().forEach(u => r.push(unitName(u) + 'の工事'));
+  tsItems().filter(it => it.mode === 'agreed').forEach(it => r.push(tsShort(it.unit) + ' ' + yen(it.total) + '(お会計まだ)'));
+  tsItems().filter(it => it.mode === 'paid' && workLeftOf(it)).forEach(it => r.push(tsShort(it.unit) + 'の作業(先にお預かりずみ)'));
+  return uniq(r);
+}
+// 前回までに済んだ事(2回目からの訪問の頭)
+function prevBox() {
+  const vs = visitStart(), prev = (C.made || []).filter(m => atMs(m.at) && atMs(m.at) < vs && m.mode !== 'agreed' && m.mode !== 'none');
+  if (!prev.length) return '';
+  const li = [];
+  prev.filter(m => m.doc === 'check').forEach(m => li.push((m.units && m.units.length ? m.units.map(unitName).join('・') + 'の' : '') + '工事・チェック表'));
+  prev.filter(m => m.doc === 'juryo').forEach(() => li.push('受領書'));
+  prev.filter(m => m.doc === 'tsuika').forEach(m => li.push(tsShort(m.unit) + ' ' + yen(m.amount) + (m.mode === 'cancel' ? ' 取りやめ' : m.refunded ? ' 返金ずみ' : ' 受け取りずみ' + (m.prepay ? '(先にお預かり)' : ''))));
+  prev.filter(m => m.doc === 'kaitori').forEach(m => li.push('買取 ' + yen(m.amount)));
+  prev.filter(m => m.doc === 'henkin').forEach(m => li.push('返金 ' + yen(m.amount)));
+  const last = prev.slice().sort((a, b) => atMs(a.at) - atMs(b.at)).slice(-1)[0];
+  return `<section class="prev-box"><h2>前回までに済んだ事(${esc(md(last.at))} ${esc(last.by || '')})</h2><ul>${li.map(x => `<li><span class="check" aria-hidden="true"></span><span>${esc(x)}</span></li>`).join('')}</ul></section>`;
+}
+// 2回目からの訪問: 今日やる事に出ていない書類への入り口
+function laterLinks(ss) {
+  if (!isLater() || !C.write) return '';
+  const ds = C.docs || [], l = [];
+  if (ds.indexOf('tsuika') >= 0 && ss.indexOf('tsuika') < 0) l.push('<button class="text-button" data-act="more">追加がさらに出た時はこちら</button>');
+  if (ds.indexOf('kaitori') >= 0 && ss.indexOf('kaitori') < 0) l.push('<button class="text-button" data-act="ktopen">買取がある時はこちら</button>');
+  return l.length ? `<div class="refund later-links">${l.join('')}</div>` : '';
+}
+const deferred = () => { const v = ls.get('gs_defer_' + P, null); return v && atMs(v.at) >= visitStart() ? v.ts || [] : []; };
+
 // 送った記録(窓口の一覧と、この端末で送った物の新しい方)
 function recOf(doc) {
   const made = (C.made || []).filter(x => x.doc === doc).slice(-1)[0], done = ls.get('gs_done_' + P, []).filter(x => x.doc === doc).slice(-1)[0];
@@ -227,19 +372,22 @@ function stOf(doc) {
 }
 const ANSWERED = ['agreed', 'ready', 'none', 'cancel', 'done', 'wait', 'hold'];
 function okaikeiSt() {
-  const ss = steps(), t = ss.indexOf('tsuika') >= 0 ? stOf('tsuika') : { k: 'none' }, k = ss.indexOf('kaitori') >= 0 ? stOf('kaitori') : { k: 'none' };
-  if (ANSWERED.indexOf(t.k) < 0 || ANSWERED.indexOf(k.k) < 0) return { k: 'locked' };
-  const p = okParts();
-  if (p.t || p.k) { const od = getDraft('okaikei'); return { k: od && od.stage === 'cust' ? 'draft' : 'open', p: p }; }
-  const last = okRecs().slice(-1)[0];
-  return last ? { k: 'done', r: last } : { k: 'none' };
+  const ss = steps(), t = ss.indexOf('tsuika') >= 0 ? tsSt() : { k: 'none' }, k = ss.indexOf('kaitori') >= 0 ? stOf('kaitori') : { k: 'none' };
+  if (!isDoneSt('tsuika', t) || ANSWERED.indexOf(k.k) < 0) return { k: 'locked' };
+  const p = okParts(), od = getDraft('okaikei');
+  if (p.t || p.k || (od && p.its.length)) return { k: od && od.stage === 'cust' ? 'draft' : 'open', p: p };
+  const last = okRecs().filter(r => atMs(r.at) >= visitStart()).slice(-1)[0], later = p.later.reduce((a, it) => a + (+it.total || 0), 0);
+  if (last || p.later.length) return { k: 'done', r: last || null, later: later };
+  return { k: 'none' };
 }
 function stepSt(step) {
   if (step === 'okaikei') return okaikeiSt();
-  if (step === 'owari') return ls.get('gs_owari_' + P, '') ? { k: 'done' } : { k: 'todo' };
+  if (step === 'owari') { const o = atMs(ls.get('gs_owari_' + P, '')); return o && !(C.made || []).concat(ls.get('gs_done_' + P, [])).some(x => atMs(x.at) > o) && !outbox().some(x => x.p === P) ? { k: 'done' } : { k: 'todo' }; }
+  if (step === 'tsuika') return tsSt();
+  if (step === 'check') return checkSt();
   return stOf(step);
 }
-const isDoneSt = (step, st) => step === 'tsuika' || step === 'kaitori' ? ANSWERED.indexOf(st.k) >= 0 : ['done', 'none', 'wait'].indexOf(st.k) >= 0;
+const isDoneSt = (step, st) => step === 'tsuika' ? ['items', 'none', 'wait'].indexOf(st.k) >= 0 : step === 'kaitori' ? ANSWERED.indexOf(st.k) >= 0 : ['done', 'none', 'wait'].indexOf(st.k) >= 0;
 function renderDocs() {
   view = 'docs'; cur = null;
   const ob = outbox().filter(x => x.p === P);
@@ -248,16 +396,19 @@ function renderDocs() {
   else if (!C.docs.length) body += `<div class="card"><p>この案件で画面から書く書類は、まだありません。</p></div>`;
   if (!C.write || !C.docs.length) { app.innerHTML = `<div class="view">${head()}${body}${escapeHtmlBlock(inApp())}</div>`; return; }
   const ss = steps(), sts = ss.map(stepSt), done = ss.map((s, i) => isDoneSt(s, sts[i]));
-  const nextI = done.indexOf(false), all = nextI < 0;
-  if (all && !ob.length && fresh) return renderFinish(ss, sts); // 端末が覚えていた古い中身では「全部終わり」を出さない(12/18 嵐さんの試しの前に、前の試しの「全部終わり」が出た)
+  const nextI = done.indexOf(false), all = nextI < 0, later = isLater(), rem = remain();
+  if (all && !ob.length && fresh && !rem.length) return renderFinish(ss, sts); // 端末が覚えていた古い中身では「全部終わり」を出さない(12/18 嵐さんの試しの前に、前の試しの「全部終わり」が出た)
   if (fresh && !(C.staff || []).length) body += `<div class="card warn"><p>この案件の「担当」が空です。先にNotionで担当に自分を入れてください。</p></div>`;
-  body += personHtml();
-  const nDone = done.filter(Boolean).length;
-  body += `<div class="list-heading"><h2>今日やること(上から順に)</h2><p class="progress">${nDone ? ss.length + 'つのうち' + nDone + 'つ終わり' : ss.length + 'つ・まだ始めていません'}</p></div><ol class="steps">`
+  body += personHtml() + prevBox();
+  const nDone = done.filter(Boolean).length, rest = all && rem.length ? '(' + (unitsLeft().length ? unitsLeft().map(unitName).join('・') + 'の工事' : '残り') + 'は次の日)' : '';
+  if (ss.length) body += `<div class="list-heading"><h2>今日やること${ss.length > 1 ? '(上から順に)' : ''}</h2><p class="progress">${nDone ? ss.length + 'つのうち' + nDone + 'つ終わり' + rest : ss.length + 'つ・まだ始めていません'}</p></div><ol class="steps">`
     + ss.map((s, i) => stepHtml(s, sts[i], i, i === nextI, i > nextI && !done[i] && !((s === 'tsuika' || s === 'kaitori') && sts[i].k === 'todo'))).join('') + `</ol>`;
+  else body += `<div class="card"><p>今日書く書類はありません。</p></div>`;
+  body += laterLinks(ss);
   if ((C.docs || []).indexOf('henkin') >= 0) body += `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>${stOf('henkin').k !== 'todo' ? `<p class="small muted">返金: ${esc(stLabel('henkin', stOf('henkin')))}</p>` : ''}`;
+  if (!all && (rem.length || visitRecs().length)) body += `<div class="refund"><button class="text-button" data-act="nobi">今日はここまで(日延べ)</button></div>`;
   body += testResetHtml() + escapeHtmlBlock(inApp());
-  app.innerHTML = `<div class="view">${head()}${body}</div>` + homeFoot(ss[nextI], sts[nextI]);
+  app.innerHTML = `<div class="view">${head()}${body}</div>` + (all ? (ob.length ? foot('', 'この案件の送信待ちを送っています', false) : foot('nobi', '今日はここまで(日延べ)', true)) : homeFoot(ss[nextI], sts[nextI]));
   bindWho();
 }
 // 書く人(今日やること・全部終わった画面の両方に出す。別の人が直す時も名前が要る)
@@ -276,6 +427,8 @@ function bindWho() {
 }
 function stLabel(step, st) {
   const a = st.amount != null && st.amount !== '' ? ' ' + yen(st.amount) : '';
+  if (step === 'tsuika' && st.k === 'items') return st.its.map(it => (NU() > 1 ? tsShort(it.unit) + ' ' : '') + tsItemLabel(it)).join('・');
+  if (step === 'tsuika' && st.k === 'go') return '前の日の同意を確かめてください';
   if (st.k === 'wait') return '送信待ち(電波が戻ると送ります)';
   if (st.k === 'hold') return '送れていません';
   if (st.k === 'draft') return '書きかけ';
@@ -284,42 +437,51 @@ function stLabel(step, st) {
   if (st.k === 'agreed') return '同意ずみ' + a;
   if (st.k === 'ready') return '入力ずみ ' + st.n + '台' + a;
   if (st.k === 'done') {
-    if (step === 'okaikei') { const r = st.r; return r.net > 0 ? (r.T && r.K ? '差額 ' : '') + yen(r.net) + ' を受け取りました' : r.net < 0 ? (r.T && r.K ? '差額 ' : '') + yen(-r.net) + ' をお渡ししました' : '現金のやり取りなし'; }
+    if (step === 'okaikei') { const r = st.r, lt = st.later ? '・' + yen(st.later) + ' は次の日に' : ''; if (!r) return '今日はいただきません' + lt; return (r.net > 0 ? (r.T && r.K ? '差額 ' : '') + yen(r.net) + ' を受け取りました' : r.net < 0 ? (r.T && r.K ? '差額 ' : '') + yen(-r.net) + ' をお渡ししました' : '現金のやり取りなし') + lt; }
     if (step === 'owari') return 'メールを送りました';
+    if (step === 'check' && st.left && st.left.length) return (st.units && st.units.length ? st.units.map(unitName).join('・') + ' ' : '') + '受け付けました・' + st.left.map(unitName).join('・') + 'は次の日';
     return '受け付けました' + (step === 'kaitori' && st.n ? ' ' + st.n + '台' : '') + a;
   }
   return '';
 }
 function stepHtml(s, st, i, isNext, future) {
   const cls = 'step' + (isNext ? ' current' : '') + (future ? ' future' : '');
-  let h = `<li class="${cls}">${isNext ? '<span class="next">次はここ</span>' : ''}<h3 class="step-title"><span class="number">${i + 1}</span>${esc(STEPNAME[s])}</h3>`;
+  let h = `<li class="${cls}">${isNext ? '<span class="next">次はここ</span>' : ''}<h3 class="step-title"><span class="number">${i + 1}</span>${esc(stepName(s))}</h3>`;
   const fixBtn = s === 'okaikei' || s === 'owari' ? '' : `<button class="text-button change" data-act="open" data-doc="${s}">直す</button>`;
+  if (s === 'tsuika' && st.k !== 'todo') return h + tsStepBody(st) + '</li>';
   if ((s === 'tsuika' || s === 'kaitori') && st.k === 'todo') {
     h += `<p class="step-hint">${esc(STEPHINT[s])}</p><div class="choices"><button class="choice" data-act="ans" data-doc="${s}" data-v="yes">ある</button><button class="choice" data-act="ans" data-doc="${s}" data-v="no">なし</button></div>`;
   } else if (s === 'okaikei' && (st.k === 'open' || st.k === 'draft')) {
-    const p = st.p, td = getDraft('tsuika'), waitWork = p.t;
-    h += `<p class="step-hint">${waitWork ? '作業が終わってから' : '買取の現金を渡す時に'}${p.k ? '・買取のご署名もここで' : ''}</p><p class="step-amount">${p.net > 0 ? (p.t && p.k ? '差額 ' : '') + yen(p.net) + ' を受け取る' : p.net < 0 ? (p.t && p.k ? '差額 ' : '') + yen(-p.net) + ' を渡す' : '現金のやり取りなし'}</p>`;
+    const p = st.p, waitWork = p.t;
+    h += `<p class="step-hint">${waitWork ? '作業が終わってから(先にお預かりする時は、その時に)' : '買取の現金を渡す時に'}${p.k ? '・買取のご署名もここで' : ''}</p><p class="step-amount">${p.net > 0 ? (p.t && p.k ? '差額 ' : '') + yen(p.net) + ' を受け取る' : p.net < 0 ? (p.t && p.k ? '差額 ' : '') + yen(-p.net) + ' を渡す' : p.its.length && !p.t && !p.k ? '今日いただく物を選ぶ' : '現金のやり取りなし'}</p>`;
   } else if (st.k === 'todo' || st.k === 'locked') {
     h += `<p class="step-hint">${esc(STEPHINT[s])}</p>`;
   } else {
     const okish = ['done', 'none', 'cancel', 'agreed', 'ready'].indexOf(st.k) >= 0;
     h += `<div class="status-row"><p class="result ${okish ? '' : st.k === 'draft' ? 'todo' : 'wait'}">${okish ? '<span class="check" aria-hidden="true"></span>' : ''}<span>${esc(stLabel(s, st))}${st.no ? ` <small>${esc(st.no)}</small>` : ''}</span></p>${fixBtn}</div>`;
     if (s === 'kaitori' && st.k === 'ready') h += `<p class="calc-note">ご署名は③のお会計の時に(タッチペン)</p>`;
-    if (s === 'okaikei' && st.k === 'done' && st.r.T && st.r.K) h += `<p class="calc-note money-n">${yen(st.r.T)} − ${yen(st.r.K)}</p>`;
-    if (s === 'tsuika' && st.k === 'done') h += `<button class="text-button more" data-act="more">もう1つ追加する</button>`;
+    if (s === 'okaikei' && st.k === 'done' && st.r && st.r.T && st.r.K) h += `<p class="calc-note money-n">${yen(st.r.T)} − ${yen(st.r.K)}</p>`;
     if (st.k === 'hold' && st.q) h += holdHtml(st.q);
   }
   return h + '</li>';
 }
 function homeFoot(s, st) {
-  if (!s) return foot('back', 'この案件の送信待ちを送っています', false);
-  if (s === 'tsuika' || s === 'kaitori') {
-    if (st.k === 'todo') return foot('', CIRC[steps().indexOf(s)] + ' の ある・なし を押してください', false);
+  if (!s) return foot('', 'この案件の送信待ちを送っています', false);
+  const n = CIRC[steps().indexOf(s)];
+  if (s === 'tsuika') {
+    if (st.k === 'todo') return foot('', n + ' の「ある」か「なし」を押すと、次へ進めます', false);
+    if (st.k === 'go') return foot('', n + ' の「このまま進む」か「中身を直す」を押してください', false);
+    if (st.k === 'hold') return foot('', n + ' の送れていない書類を見てください', false);
+    return `<div class="foot"><button class="btn big" data-act="open" data-doc="tsuika">追加費用の続きを書く</button></div>`;
+  }
+  if (s === 'kaitori') {
+    if (st.k === 'todo') return foot('', n + ' の「ある」か「なし」を押すと、次へ進めます', false);
     return `<div class="foot"><button class="btn big" data-act="open" data-doc="${s}">${esc(STEPNAME[s])}の続きを書く</button></div>`;
   }
-  if (s === 'okaikei') { if (st.k === 'locked') return foot('', '①② を先に終わらせてください', false); return foot('okaikei', st.k === 'draft' ? 'お会計の続き' : st.p.t ? '作業が終わった: お会計へ' : 'お会計へ', true); }
+  if (s === 'okaikei') { if (st.k === 'locked') return foot('', '①② が終わると、お会計に進めます', false); return foot('okaikei', st.k === 'draft' ? 'お会計の続き' : st.p.t ? '作業が終わった: お会計へ' : 'お会計へ', true); }
   if (s === 'owari') return foot('owari', 'これで終わる(メールを送る)', true);
-  return `<div class="foot"><button class="btn big" data-act="open" data-doc="${s}">${esc(STEPNAME[s])}を書く</button></div>`;
+  if (st.k === 'hold') return foot('', n + ' の送れていない書類を見てください', false);
+  return `<div class="foot"><button class="btn big" data-act="open" data-doc="${s}">${esc(stepName(s))}を${st.k === 'draft' ? '続けて書く' : '書く'}</button></div>`;
 }
 // 試しの行だけ: 最初からやり直す(窓口の試しの書類を片付け、この端末の覚えも消す)
 const testResetHtml = () => C.testCase ? '<div class="refund"><button class="text-button" data-act="testreset">試しを最初からやり直す</button></div>' : '';
@@ -332,11 +494,11 @@ async function doTestReset() {
   location.reload();
 }
 function renderFinish(ss, sts) {
-  const mail = ss.some((s, i) => ['check', 'juryo', 'mitsumori', 'owari'].indexOf(s) >= 0 && sts[i].k === 'done');
+  const mail = ss.some((s, i) => ['check', 'juryo', 'mitsumori', 'owari'].indexOf(s) >= 0 && sts[i].k === 'done') || (!ss.length && (C.made || []).length);
   app.innerHTML = `<div class="view"><header class="finish-hero"><span class="check finish-check" aria-hidden="true"></span><h2>書類は全部終わりました</h2><p>${mail ? 'お客様へメールを送りました' : '記録しました'}</p></header>
-    <div style="margin-top:20px">${head()}${personHtml()}</div><ol class="finish-results">${ss.map((s, i) => `<li><button class="finish-edit" ${s === 'okaikei' || s === 'owari' ? 'disabled' : `data-act="open" data-doc="${s}"`}><span class="number">${i + 1}</span><span>${esc(STEPNAME[s])}</span><span class="finish-value">${esc(stLabel(s, sts[i]))}</span><span class="check" aria-hidden="true"></span></button></li>`).join('')}</ol>
-    ${(C.docs || []).indexOf('henkin') >= 0 ? `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>` : ''}
-    <p class="small muted">送ったメールが届かない時は、お客様に迷惑メールのフォルダも見てもらってください。直す時は、上の行を押します。</p>${testResetHtml()}${escapeHtmlBlock(inApp())}</div>
+    <div style="margin-top:20px">${head()}${personHtml()}</div>${prevBox()}<ol class="finish-results">${ss.map((s, i) => `<li>${s === 'okaikei' || s === 'owari' || s === 'tsuika' ? '<div class="finish-edit">' : `<button class="finish-edit" data-act="open" data-doc="${s}">`}<span class="number">${i + 1}</span><span>${esc(stepName(s))}</span><span class="finish-value">${esc(stLabel(s, sts[i]))}</span><span class="check" aria-hidden="true"></span>${s === 'okaikei' || s === 'owari' || s === 'tsuika' ? '</div>' : '</button>'}</li>`).join('')}</ol>
+    ${laterLinks(ss)}${(C.docs || []).indexOf('henkin') >= 0 ? `<div class="refund"><button class="text-button" data-act="open" data-doc="henkin">返金がある時はこちら</button></div>` : ''}
+    <p class="small muted">送ったメールが届かない時は、お客様に迷惑メールのフォルダも見てもらってください。${ss.length ? '直す時は、上の行を押します。' : ''}</p>${testResetHtml()}${escapeHtmlBlock(inApp())}</div>
     <div class="foot"><a class="btn big" href="https://www.notion.so/${esc(P)}">Notionに戻って「完了」を押す</a></div>`;
   bindWho();
 }
@@ -349,17 +511,35 @@ const uniq = a => a.filter((x, i) => x && a.indexOf(x) === i);
 function openDoc(doc, preset) {
   preset = preset || {};
   if (!me().name) { needName = true; renderDocs(); const w = $('#who'); if (w) { w.scrollIntoView({ block: 'center' }); w.focus(); } return; } // 知らせを欄に重ねず、名前の所に出す
-  if (outbox().some(x => x.p === P && x.doc === doc)) { toast('この書類は送信待ちです。電波が戻ると送ります'); return; }
+  if (doc !== 'tsuika' && outbox().some(x => x.p === P && x.doc === doc)) { toast('この書類は送信待ちです。電波が戻ると送ります'); return; }
   const others = outbox().filter(x => x.p !== P);
   if (others.length && !confirm('ほかの案件(' + others.map(x => x.label).join('・') + ')の送信待ちが残っています。このまま書きますか')) return;
+  // 追加: 1つの案件に何枚もある(台ごと・もう1つ追加する)。書きかけは1つだけ。もうある時は2つ目(訂正ではない)、「なし」だけの時は訂正
+  if (doc === 'tsuika') {
+    let d = getDraft('tsuika'); if (d && d.queued) d = null;
+    if (!d) { d = newDraft('tsuika'); if (tsItems().length) d.more = true; else if (allRecs().some(x => x.doc === 'tsuika') || outbox().some(x => x.p === P && x.doc === 'tsuika')) d.fix = true; }
+    if ((preset.mode || d.more) && !d.x.mode) d.x.mode = preset.mode || 'paid';
+    if (!d.email && C.email) d.email = C.email;
+    cur = d; saveDraft(doc, d); view = doc; render(); window.scrollTo(0, 0); return;
+  }
+  // 先払いのあと取りやめ(E6): 返金証明書に元の領収書の番号と額を入れておく
+  if (doc === 'henkin' && preset.refund) {
+    const it = preset.refund; let d = getDraft('henkin'); if (!d || d.queued) d = newDraft('henkin');
+    if ((C.made || []).concat(ls.get('gs_done_' + P, [])).some(x => x.doc === 'henkin')) d.fix = true;
+    Object.assign(d.x, { reason: 'その他', memo: tsShort(it.unit) + 'の取りやめ(元の領収書 ' + (it.no || '') + ')', amount: String(it.total), refundOf: it.no || '' });
+    if (!d.email && C.email) d.email = C.email;
+    cur = d; saveDraft(doc, d); view = doc; render(); window.scrollTo(0, 0); return;
+  }
   const sent = (C.made || []).filter(x => x.doc === doc).concat(ls.get('gs_done_' + P, []).filter(x => x.doc === doc));
   let d = getDraft(doc);
-  if (!d && preset.more) { d = newDraft(doc); d.more = true; } // もう1つ追加する(訂正ではない2つ目の書類・場面10)
+  if (!d && doc === 'check' && unitsLeft().length) { d = newDraft(doc); d.more = true; d.units = unitsLeft(); } // 残りの台のチェック表(日延べ・訂正ではない2枚目)
+  if (!d && sent.length && preset.mode && sent.every(x => x.mode === 'none')) { d = newDraft(doc); d.fix = true; } // 前は「なし」だった買取を「あり」に
   if (!d) {
     if (sent.length && !confirm('この案件には、もう' + DOCNAME[doc] + 'があります(' + uniq(sent.map(x => x.no)).join('・') + ')。訂正として作り直しますか')) return;
     d = newDraft(doc); if (sent.length) d.fix = true;
   }
   if (preset.mode && d.x && !d.x.mode) d.x.mode = preset.mode;
+  if (doc === 'check' && NU() > 1 && !d.units) d.units = (unitsLeft().length ? unitsLeft() : allUnits()).slice();
   if (!d.email && C.email) d.email = C.email;
   cur = d; saveDraft(doc, d); view = doc; render(); window.scrollTo(0, 0);
 }
@@ -374,13 +554,16 @@ function renderCheck() {
       ${it.ok === false ? `<input class="why" data-i="${i}" placeholder="できなかった理由(必ず)" value="${esc(it.why)}">` : ''}</div>`;
   }).join('');
   const left = d.items.filter(x => x.ok === null || (x.ok === false && !x.why.trim())).length;
+  // 今日済んだ台(2台以上の案件・日延べ): 残っている台から選ぶ。全部でない時は、残りの台で次の日にもう1枚
+  const cand = unitsLeft().length ? unitsLeft() : allUnits(), unitsOk = NU() <= 1 || (d.units || []).length > 0;
+  const unitHtml = NU() > 1 ? `<section class="sec"><h2 class="h2">今日済んだ台</h2><div class="chips">${cand.map(u => `<button data-act="cku" data-u="${u}" class="${(d.units || []).indexOf(u) >= 0 ? 'sel' : ''}">${unitName(u)}</button>`).join('')}</div>${(d.units || []).length && unitsAfter(d.units).length ? `<p class="small muted">${esc(unitsAfter(d.units).map(unitName).join('・'))}は、次の日にもう1枚書きます。</p>` : ''}</section>` : '';
   app.innerHTML = `<div class="view">${head()}${topBar(d)}
     <h1 class="title">作業完了チェック表</h1><p class="muted small">10項目を1つずつ押してください。できなかった項目は理由を書きます。</p>
-    <div class="items">${items}</div>
+    ${unitHtml}<div class="items">${items}</div>
     <section class="sec"><h2 class="h2">連絡事項・特記事項(あれば)</h2><textarea id="note" rows="3" placeholder="例 室外機の台は前の物を使いました">${esc(d.note)}</textarea></section>
-    <div class="foot"><button class="btn big" data-act="tocust" ${left ? 'disabled' : ''}>${left ? 'あと ' + left + '項目' : 'お客様に見せる画面へ'}</button></div></div>`;
+    ${foot('tocust', !left ? 'お客様に見せる画面へ' : !unitsOk ? '今日済んだ台を選んでください' : 'あと ' + left + '項目(全部押すと次へ進めます)', !left && unitsOk)}</div>`;
   $('#note').oninput = e => { d.note = e.target.value; clearSign(d); saveDraft('check', d); };
-  document.querySelectorAll('input.why').forEach(el => { el.oninput = e => { d.items[+el.dataset.i].why = e.target.value; clearSign(d); saveDraft('check', d); const btn = document.querySelector('[data-act="tocust"]'); const l = d.items.filter(x => x.ok === null || (x.ok === false && !x.why.trim())).length; btn.disabled = !!l; btn.textContent = l ? 'あと ' + l + '項目' : 'お客様に見せる画面へ'; }; });
+  document.querySelectorAll('input.why').forEach(el => { el.oninput = e => { d.items[+el.dataset.i].why = e.target.value; clearSign(d); saveDraft('check', d); refreshFoot(); }; });
 }
 // 受領書
 function renderJuryo() {
@@ -393,7 +576,7 @@ function renderJuryo() {
   app.innerHTML = `<div class="view">${head()}${topBar(d)}
     <h1 class="title">受領書</h1><p class="muted small">お届けした商品と数を確かめます。数がちがう時だけ直して、理由を書きます。</p>
     <div class="items">${rows}</div>
-    <div class="foot"><button class="btn big" data-act="tocust" ${left ? 'disabled' : ''}>お客様に見せる画面へ</button></div></div>`;
+    ${foot('tocust', left ? '数を直した行に理由を書いてください' : 'お客様に見せる画面へ', !left)}</div>`;
   document.querySelectorAll('input.why').forEach(el => { el.oninput = e => { d.models[+el.dataset.i].why = e.target.value; clearSign(d); saveDraft('juryo', d); refreshFoot(); }; });
   document.querySelectorAll('input.mdl').forEach(el => { el.oninput = e => { d.models[+el.dataset.i][el.dataset.k] = e.target.value; saveDraft('juryo', d); refreshFoot(); }; });
 }
@@ -409,7 +592,7 @@ function renderCust() {
   const noSign = d.signer === '不在' || d.signer === '署名なし';
   const ready = d.signer && (noSign ? (d.signerWhy || '').trim() : d.sign) && (d.signer !== 'その他' || (d.signerName || '').trim()) && (d.noMail || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email || ''));
   app.innerHTML = `<div class="view cust"><div class="bar-top"><button class="link" data-act="edit">‹ 施工者の画面に戻る</button></div>
-    <h1 class="title big">${doc === 'check' ? '作業完了のご確認' : '受領書'}</h1>
+    <h1 class="title big">${doc === 'check' ? '作業完了のご確認' : '受領書'}</h1>${doc === 'check' && d.units && unitsAfter(d.units).length ? `<p>今回の工事: ${esc(d.units.map(unitName).join('・'))}(${esc(unitsAfter(d.units).map(unitName).join('・'))}は後日お伺いいたします)</p>` : ''}
     <div class="cust-head"><div>${esc(C.no ? 'ご注文 #' + C.no : '')}</div><div>${esc(C.name ? C.name + ' 様' : '')}</div><div>${esc((C.models || []).map(m => m.maker + ' ' + m.model + (m.qty > 1 ? ' ×' + m.qty : '')).join(' / '))}</div></div>
     ${sum}
     ${doc === 'check' ? '<p class="agree">上記内容を確認し、工事完了を確認しました。</p>' : ''}
@@ -425,7 +608,7 @@ function renderCust() {
       ${!noSign && d.signer ? `<button class="signbox" data-act="sign">${d.sign ? `<img alt="ご署名" src="${d.sign}">` : '<span>こちらを押して、ご署名をお願いいたします</span>'}</button>${d.sign ? '<button class="link" data-act="sign">書き直す</button>' : ''}` : ''}
       ${noSign ? '' : `<button class="link small" data-act="nosignmenu">署名をもらえない時</button>${d.noSignMenu ? `<div class="card"><div class="chips"><button data-act="nosign" data-v="不在">お客様が不在(鍵を預かった等)</button><button data-act="nosign" data-v="署名なし">お客様が署名を断った</button></div></div>` : ''}`}
     </section>
-    <div class="foot"><button class="btn big" data-act="submit" ${ready ? '' : 'disabled'}>${ready ? '確認して送る' : 'ご署名をお願いいたします'}</button></div></div>`;
+    ${foot('submit', ready ? '確認して送る' : !d.signer ? 'ご署名いただく方をお選びいただけますと幸いです' : 'ご署名をお願いいたします', ready)}</div>`;
   const ml = $('#mail'); if (ml) ml.oninput = () => { d.email = ml.value.trim(); d.emailEdited = d.email !== (C.email || ''); saveDraft(doc, d); refreshFoot(); }, ml.onblur = () => { d.editMail = false; saveDraft(doc, d); render(); };
   const sn = $('#sname'); if (sn) sn.oninput = () => { d.signerName = sn.value; saveDraft(doc, d); refreshFoot(); };
   const sw = $('#swhy'); if (sw) sw.oninput = () => { d.signerWhy = sw.value; saveDraft(doc, d); refreshFoot(); };
@@ -501,7 +684,8 @@ const inp = (bind, val, o) => { o = o || {}; const f = `<input ${o.type ? `type=
 const chk = (bind, val, label, o) => `<label class="ck"><input type="checkbox" data-bind="${bind}" ${(o && o.keep) ? 'data-keep' : ''} ${val ? 'checked' : ''}><span>${label}</span></label>`;
 const sel = (bind, val, list, ph) => `<label class="fld"><span class="fl">${esc(ph || '')}</span><select data-bind="${bind}"><option value="">選ぶ</option>${list.map(v => `<option ${v === val ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>`;
 const topBar = d => `<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button><span class="muted small">${d.fix ? '訂正版' : ''}</span></div>`;
-const foot = (act, label, ok) => `<div class="foot"><button class="btn big" data-act="${act}" ${ok ? '' : 'disabled'}>${esc(label)}</button></div>`;
+// 押せないボタンは出さない(台帳118・12/18 総括): 進めない時は、ボタンの代わりに何をすれば進めるかを文で出す
+const foot = (act, label, ok) => ok ? `<div class="foot"><button class="btn big" data-act="${act}">${esc(label)}</button></div>` : `<div class="foot"><p class="foot-note" role="status">${esc(label)}</p></div>`;
 
 // 料金表の行(追加・見積もりで使う)
 const priceOf = id => (C.prices || []).find(x => x.id === id);
@@ -595,34 +779,32 @@ const taxIn = t => Math.floor(t * 10 / 110);
 const MONEY = {
   // ── 追加費用(作業の前に同意の署名まで。お金は③お会計で・12/16 嵐さん「お金の受け取りが差額になる」) ──
   tsuika: {
-    init: () => ({ mode: '', lines: [], discount: { amount: '', why: '' }, priceVer: C.priceVer || '', stage: 'edit', received: '', addressee: C.name || '', addresseeEdited: false, cancelWhy: '', agreedAt: '', shown: false, now: false }),
+    init: () => ({ mode: '', unit: NU() > 1 ? '' : 0, lines: [], discount: { amount: '', why: '' }, priceVer: C.priceVer || '', stage: 'edit', received: '', addressee: C.name || '', addresseeEdited: false, cancelWhy: '', agreedAt: '', shown: false, now: false, replaces: '' }),
     total: x => linesTotal(x.lines) - (+x.discount.amount || 0),
     edit() {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x);
       let body = topBar(d) + `<h1 class="title">追加費用</h1>`;
-      if (x.stage === 'pay' || x.stage === 'receipt') x.stage = 'agreed'; // 前の版の下書き
-      if (x.stage === 'agreed') {
-        body += `<div class="card"><p><b>お客様の同意をもらいました</b>(${esc(String(x.agreedAt).slice(11, 16))})。追加の作業をしてください。</p><p>合計 <b>${yen(T)}</b>(税込)</p></div>
-          <div class="btns"><button class="btn ghost" data-act="tsedit">中身を直す(署名はやり直し)</button></div>
-          <section class="sec"><h2 class="h2">現金が無い・足りないお客様</h2><p class="small muted">カスタマーへ電話してください。カスタマーが請求のリンクを送ります。ここは「取りやめ」で閉じます。</p>${inp('x.cancelWhy', x.cancelWhy, { ph: '取りやめの理由(必ず)', keep: 1, re: 1 })}<div class="btns"><button class="btn ghost" data-act="tscancel" ${x.cancelWhy.trim() ? '' : 'disabled'}>取りやめ(現金なし・カスタマーへ)</button></div></section>`
-          + foot('back', '今日やることに戻る(お金は③お会計で)', true);
-      } else {
-        body += `<div class="chips"><button data-act="tsmode" data-v="none" class="${x.mode === 'none' ? 'sel' : ''}">追加なし</button><button data-act="tsmode" data-v="paid" class="${x.mode === 'paid' ? 'sel' : ''}">追加あり</button></div>`;
+      if (x.stage !== 'edit') x.stage = 'edit'; // 前の版の下書き(同意ずみは一覧へ移した)
+      {
+        if (!x.replaces && !d.more) body += `<div class="chips"><button data-act="tsmode" data-v="none" class="${x.mode === 'none' ? 'sel' : ''}">追加なし</button><button data-act="tsmode" data-v="paid" class="${x.mode === 'paid' ? 'sel' : ''}">追加あり</button></div>`;
+        if (x.replaces) body += `<div class="card"><p>前の同意の中身を直しています。お客様の署名をもらい直します。</p></div>`;
+        if (x.mode === 'paid' && NU() > 1) body += `<section class="sec"><h2 class="h2">どの台の分ですか</h2><div class="chips">${allUnits().concat([0]).map(u => `<button data-act="setx" data-k="unit" data-v="${u}" class="${x.unit !== '' && String(x.unit) === String(u) ? 'sel' : ''}">${unitName(u)}</button>`).join('')}</div><p class="small muted">2台目の工事が別の日になる時は、台ごとに分けて同意をもらいます。</p></section>`;
         if (x.mode === 'none') body += `<p class="muted small">「追加なし」を記録します(あとで「追加あり」にもできます)。</p>` + foot('tsnone', '追加なしで記録する', true);
         if (x.mode === 'paid') {
           const errs = x.lines.filter(l => lineErr(l, false)).length, dmax = C.discountMax || 0, da = +x.discount.amount || 0;
           body += `<section class="sec"><h2 class="h2">追加の品目</h2><div class="items">${linesHtml('x.lines', x.lines, false)}</div></section>
             <section class="sec"><h2 class="h2">値引き</h2>${dmax ? `${inp('x.discount.amount', x.discount.amount, { numeric: 1, re: 1, ph: '値引きの額(' + yen(dmax) + 'まで)' })}${da ? inp('x.discount.why', x.discount.why, { ph: '値引きの理由(必ず)' }) : ''}${da > dmax ? `<p class="field-err">${yen(dmax)}までです。超える時はカスタマーへ電話</p>` : ''}` : '<p class="small muted">値引きの上限が決まるまで使えません。値引きを頼まれたらカスタマーへ電話してください。</p>'}</section>
             <div class="total"><span>合計(税込)</span><b>${yen(T)}</b><small>うち消費税 ${yen(taxIn(T))}</small></div>`;
-          const ok = x.lines.length && !errs && da <= dmax && (!da || x.discount.why.trim()) && T >= 0;
-          body += foot('tocust', ok ? 'お客様に見せる画面へ(作業の前に)' : x.lines.length ? 'たりない所があります' : '品目を足してください', ok);
+          const unitOk = NU() <= 1 || x.unit !== '';
+          const ok = unitOk && x.lines.length && !errs && da <= dmax && (!da || x.discount.why.trim()) && T >= 0;
+          body += foot('tocust', ok ? 'お客様に見せる画面へ(作業の前に)' : !unitOk ? 'どの台の分かを選んでください' : x.lines.length ? '赤い枠の所を入れると、次へ進めます' : '品目を足すと、次へ進めます', ok);
         }
       }
       app.innerHTML = `<div class="view">${head()}${body}</div>`;
     },
     cust() {
       const d = cur, x = d.x, T = MONEY.tsuika.total(x), ok = signOk(d) && mailOk(d);
-      app.innerHTML = custTop('追加工事のご確認', d) + `<p>作業の前に、追加工事の内容と金額をご確認くださいますようお願いいたします。</p>${sumLines(x.lines, x.discount)}
+      app.innerHTML = custTop('追加工事のご確認', d) + `<p>作業の前に、${NU() > 1 ? esc(unitName(x.unit)) + 'の' : ''}追加工事の内容と金額をご確認くださいますようお願いいたします。</p>${sumLines(x.lines, x.discount)}
         <div class="total"><span>合計(税込)</span><b>${yen(T)}</b><small>うち消費税 ${yen(taxIn(T))}・お支払いは現金にてお願いいたします</small></div>
         <p class="agree">説明を受け、上記の内容と金額で工事を依頼します。</p><p class="small muted">お支払いは、作業後のお会計にてお願いいたします。${(C.docs || []).indexOf('kaitori') >= 0 ? '古いエアコンの買取がある場合は、買取代金を差し引いた額を頂戴いたします。' : ''}</p>${custMail(d)}${custSign(d, ['ご本人(ご注文の方)', 'ご家族', 'お住まいの方(入居者)', 'その他'])}</div>` + foot('tsagree', ok ? '同意して署名しました' : custNeed(d, 1), ok);
       bindMail(d);
@@ -630,7 +812,7 @@ const MONEY = {
   },
   // ── 返金(何の返金か・金額 → お客様が受け取りの署名 → 現金を渡す → 送る) ──
   henkin: {
-    init: () => ({ reason: '', memo: '', amount: '', called: false, stage: 'edit', handedAt: '', shown: false, now: false }),
+    init: () => ({ reason: '', memo: '', amount: '', called: false, stage: 'edit', handedAt: '', shown: false, now: false, refundOf: '' }),
     edit() {
       const d = cur, x = d.x;
       let body = topBar(d) + `<h1 class="title">返金証明書</h1><p class="small muted">注文の時に払ってもらった物を現地で返す時に使います。その日にもらった追加をやめた・金額を間違えた時は、追加の訂正版にします。</p>`;
@@ -750,26 +932,32 @@ function kaitoriTotalOf(x) { return x.units.reduce((t, u) => t + (+u.price || 0)
 // 書類は全額のまま別々(領収書=AiCON・買取=AR)。控えの画面とメールに差し引きを出す。差し引く時だけ同意の1行(経理トップの勧め)
 // 買取のペンの署名はここで1回(警察署に確かめた買取の文は変えない・同意の1行も同じ署名で)
 function okParts() {
-  const td = getDraft('tsuika'), kd_ = getDraft('kaitori');
-  const t = td && !td.queued && td.x && td.x.mode === 'paid' && td.x.stage === 'agreed' ? td : null;
+  const its = tsItems().filter(it => it.mode === 'agreed' && it.wait !== 'hold' && !needsGo(it)), od = getDraft('okaikei'), sel = (od && od.x && od.x.sel) || {}, def = deferred();
+  const isToday = it => sel[it.t] !== undefined ? !!sel[it.t] : def.indexOf(it.t) < 0;
+  const today = its.filter(isToday), later = its.filter(it => !isToday(it));
+  const kd_ = getDraft('kaitori');
   const k = kd_ && !kd_.queued && kd_.x && kd_.x.mode === 'buy' && kd_.x.stage === 'ready' && MONEY.kaitori.ready(kd_.x) ? kd_ : null;
-  const T = t ? MONEY.tsuika.total(t.x) : 0, K = k ? kaitoriTotalOf(k.x) : 0;
+  const T = today.reduce((a, it) => a + (+it.total || 0), 0), K = k ? kaitoriTotalOf(k.x) : 0;
+  // 買取との差し引きは、今日いただく追加とだけ。台の若い追加から順に充てる(Fableの設計 B-7)
+  let rest = Math.min(T, K); const offs = {}; today.forEach(it => { const o = Math.min(+it.total || 0, rest); offs[it.t] = o; rest -= o; });
   // お会計のあとで、もう現金を受け渡した追加・買取を「直す」(訂正)時は、差の現金を画面ではまだ扱わない(全額をもう一度受け渡す間違いを防ぐ)
   const paidBefore = doc => { const r = recOf(doc); return r && (r.mode === 'paid' || r.mode === 'buy'); };
-  const blockFix = !!((t && t.fix && paidBefore('tsuika')) || (k && k.fix && paidBefore('kaitori')));
-  return { t: t, k: k, T: T, K: K, net: T - K, off: Math.min(T, K), blockFix: blockFix };
+  const blockFix = !!(today.some(it => it.local && it.local.fix && tsItems().some(z => z.mode === 'paid')) || (k && k.fix && paidBefore('kaitori')));
+  return { its: its, today: today, later: later, t: today.length ? today : null, k: k, T: T, K: K, net: T - K, off: Math.min(T, K), offs: offs, blockFix: blockFix };
 }
 const consentText = (K, off) => '買取代金 ' + yen(K) + (off < K ? ' のうち ' + yen(off) : '') + ' を、株式会社AiCONの追加工事代に充てることに同意します。';
 function openOkaikei() {
   if (!me().name) { needName = true; renderDocs(); return; }
-  const p = okParts(); if (!p.t && !p.k) { toast('お会計する物がありません'); return; }
+  const p = okParts(); if (!p.its.length && !p.k) { toast('お会計する物がありません'); return; }
   let d = getDraft('okaikei');
-  if (!d) { d = { t: uid(), doc: 'okaikei', stage: 'staff', x: { shown: false, now: false, pen: false, paidAt: '', snap: null }, signer: 'ご本人', sign: '', strokes: [], email: (p.t && p.t.email) || (p.k && p.k.email) || C.email || '', marked: false }; }
+  const em = (p.today.concat(p.later).map(it => it.local && it.local.email).filter(Boolean)[0]) || (p.k && p.k.email) || C.email || '';
+  if (!d) { d = { t: uid(), doc: 'okaikei', stage: 'staff', x: { shown: false, now: false, pen: false, paidAt: '', snap: null, sel: {}, pre: {}, addressee: C.name || '' }, signer: 'ご本人', sign: '', strokes: [], email: em, marked: false }; }
+  d.x.sel = d.x.sel || {}; d.x.pre = d.x.pre || {}; if (d.x.addressee == null) d.x.addressee = C.name || '';
   cur = d; saveDraft('okaikei', d); view = 'okaikei'; render(); window.scrollTo(0, 0);
 }
 function renderOkaikei() {
   const d = cur, x = d.x, p = okParts(), t = p.t, k = p.k;
-  if (!t && !k) { ls.del(kd('okaikei')); view = 'docs'; return renderDocs(); }
+  if (!p.its.length && !k) { ls.del(kd('okaikei')); view = 'docs'; return renderDocs(); }
   // お客様に見せたあとで追加・買取の中身が変わった → 施工者の画面からやり直す
   if (d.stage === 'cust' && x.snap && (x.snap.T !== p.T || x.snap.K !== p.K)) { d.stage = 'staff'; d.sign = ''; d.strokes = []; x.shown = false; x.pen = false; saveDraft('okaikei', d); toast('追加か買取の中身が変わったので、お会計をやり直します'); }
   const units = k ? k.x.units.length : 0;
@@ -779,22 +967,34 @@ function renderOkaikei() {
       <div class="btns"><button class="btn ghost" data-act="okdropfix">直すのをやめる(前の書類のまま)</button></div></div>` + foot('', 'カスタマーへ電話してください', false);
     return;
   }
+  // 今日いただく分(追加が同意ずみの時): 行ごとに「今日いただく/次の日にいただく」・作業より先に受け取る時は先払い
+  const selHtml = p.its.length ? `<section class="sec"><h2 class="h2">今日いただく分</h2>${p.its.map(it => { const on = p.today.indexOf(it) >= 0, pre = !!x.pre[it.t];
+    return `<div class="pay-item"><div class="pay-row"><span>${esc(tsShort(it.unit))}</span><span class="amt">${yen(it.total)}</span></div>
+      <div class="chips"><button data-act="oksel" data-t="${esc(it.t)}" data-v="1" class="${on ? 'sel' : ''}">今日いただく</button><button data-act="oksel" data-t="${esc(it.t)}" data-v="0" class="${on ? '' : 'sel'}">次の日にいただく</button></div>
+      ${on ? `<label class="ck"><input type="checkbox" data-okpre="${esc(it.t)}" ${pre ? 'checked' : ''}><span>この追加の作業はまだ(先にお預かりする)</span></label>${pre ? `<div class="card warn"><p>${NU() > 1 && +it.unit ? esc(unitName(it.unit)) + 'の作業はまだです。' : 'この追加の作業はまだです。'}先にお預かりします。</p></div>` : ''}`
+        : `<p class="small muted">${esc(tsShort(it.unit))}は、同意ずみのまま残ります。次の訪問でいただきます。</p>`}</div>`; }).join('')}</section>` : '';
+  if (d.stage !== 'cust' && !t && !k) {
+    app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button></div><h1 class="title">お会計</h1>${selHtml}
+      <div class="card"><p>今日いただく物はありません。同意ずみの追加は、次の訪問のお会計でいただきます。</p></div></div>` + foot('okdefer', '今日はいただかない(次の日に)', true);
+    bindOkPre(d); return;
+  }
   if (d.stage !== 'cust') {
-    const rowT = t ? `<tr><th>受け取る</th><td>追加の工事代<span class="company">株式会社AiCON</span></td><td class="amount">${k && p.net < 0 ? '− ' : ''}${yen(p.T)}</td></tr>` : '';
+    const rowT = t ? `<tr><th>受け取る</th><td>追加の工事代${p.today.length > 1 ? ' ' + p.today.length + '件' : ''}<span class="company">株式会社AiCON</span></td><td class="amount">${k && p.net < 0 ? '− ' : ''}${yen(p.T)}</td></tr>` : '';
     const rowK = k ? `<tr><th>渡す</th><td>買取 ${units}台<span class="company">株式会社AR</span></td><td class="amount">${t && p.net >= 0 ? '− ' : ''}${yen(p.K)}</td></tr>` : '';
     const netLabel = p.net > 0 ? 'お客様から受け取る(現金)' : p.net < 0 ? 'お客様に渡す(現金)' : '現金のやり取りはありません';
     const btn = p.net > 0 ? yen(p.net) + ' を受け取りました' : p.net < 0 ? yen(-p.net) + ' をお渡ししました' : '現金のやり取りなしで進む';
-    app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button></div><h1 class="title">お会計</h1>
+    app.innerHTML = `<div class="view">${head()}<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button></div><h1 class="title">お会計</h1>${selHtml}
       <section class="settlement" aria-label="お会計の計算"><table class="ledger"><tbody>${p.net >= 0 ? rowT + rowK : rowK + rowT}</tbody></table>
         <div class="net"><h3>${netLabel}</h3><p class="amount">${yen(Math.abs(p.net))}</p></div></section>
       <p class="document-note">${t && k ? `書類は全額のまま別々に作ります(${p.net >= 0 ? `領収書 ${yen(p.T)}・買取 ${yen(p.K)}` : `買取 ${yen(p.K)}・領収書 ${yen(p.T)}`})。` : ''}${k ? '次の画面で、売る方にタッチペンでご署名をいただきます。' : '次の画面を、お客様に見せます。'}</p>
-      ${t ? `<section class="sec"><h2 class="h2">領収書の宛名</h2><input id="okaddr" value="${esc(t.x.addressee || '')}" aria-label="領収書の宛名"></section>` : ''}
+      ${t ? `<section class="sec"><h2 class="h2">領収書の宛名</h2><input id="okaddr" value="${esc(x.addressee || '')}" aria-label="領収書の宛名"></section>` : ''}
       <div class="help-links">${p.net >= 0 && t ? '<button class="text-button" data-act="okhelp" data-v="nocash">現金が無い・足りないお客様</button><button class="text-button" data-act="okhelp" data-v="diff">額が違う・おつりが無い</button>' : '<button class="text-button" data-act="okhelp" data-v="nogive">渡す現金が無い</button><button class="text-button" data-act="okhelp" data-v="diff">額が違う</button>'}</div>
-      ${x.help === 'nocash' ? `<div class="card warn"><p>カスタマーへ電話してください。カスタマーが請求のリンクを送ります。追加は「取りやめ」で閉じます${k ? '(買取はそのまま進め、買取の全額を現金でお渡しします)' : ''}。</p><div class="btns"><button class="btn ghost" data-act="open" data-doc="tsuika">追加を取りやめにする</button></div></div>` : ''}
+      ${x.help === 'nocash' ? `<div class="card warn"><p>カスタマーへ電話してください。カスタマーが請求のリンクを送ります。追加は「取りやめ」で閉じます${k ? '(買取はそのまま進め、買取の全額を現金でお渡しします)' : ''}。次の訪問でいただく時は、上で「次の日にいただく」を押します。</p>${t ? `<div class="btns"><button class="btn ghost" data-act="tsitem" data-t="${esc(t[0].t)}">追加を取りやめにする</button></div>` : ''}</div>` : ''}
       ${x.help === 'diff' ? '<div class="card warn"><p>お金を受け渡す前に、カスタマーへ電話してください。額はこの画面で変えられません。</p></div>' : ''}
       ${x.help === 'nogive' ? '<div class="card warn"><p>カスタマーへ電話してください。決まるまで、お会計は終わりません。</p></div>' : ''}
       </div>` + foot('okgo', btn, true);
-    const ad = $('#okaddr'); if (ad) ad.oninput = () => { t.x.addressee = ad.value; t.x.addresseeEdited = ad.value !== (C.name || ''); saveDraft('tsuika', t); };
+    const ad = $('#okaddr'); if (ad) ad.oninput = () => { x.addressee = ad.value; saveDraft('okaikei', d); };
+    bindOkPre(d);
     return;
   }
   // お客様に見せる控え(お客様が撮れる・電波が無くても出る)
@@ -805,8 +1005,8 @@ function renderOkaikei() {
       <p class="consent">${esc(consentText(p.K, p.off))}</p>`;
   else if (t) sum = `<p class="receipt-net">追加工事代 <span class="amount">${yen(p.T)}</span> <span class="statement">を現金にて領収いたしました</span></p>`;
   else sum = `<p class="receipt-net">買取代金 <span class="amount">${yen(p.K)}</span> <span class="statement">を現金にてお支払いいたしました</span></p>`;
-  const paperT = t ? `<section class="paper"><h3>領収書</h3><p class="to">${esc(t.x.addressee || '')} 様</p><p class="paper-amount">${yen(p.T)}</p><p class="tax">(税込・うち消費税 ${yen(taxIn(p.T))})</p>
-      <p class="detail">但し エアコン追加工事代として</p><p class="detail">${k ? `内訳 現金 ${yen(p.T - p.off)}・買取代金との差し引き ${yen(p.off)}` : '現金にて領収いたしました'}</p><p class="detail">株式会社AiCON 担当 ${esc(me().name)}</p><p class="registration">AiCONは適格請求書発行事業者の登録をしておりません</p></section>` : '';
+  const paperT = (p.today || []).map(it => { const off = p.offs[it.t] || 0, tot = +it.total || 0; return `<section class="paper"><h3>領収書${p.today.length > 1 || NU() > 1 ? '(' + esc(tsShort(it.unit)) + ')' : ''}</h3><p class="to">${esc(x.addressee || '')} 様</p><p class="paper-amount">${yen(tot)}</p><p class="tax">(税込・うち消費税 ${yen(taxIn(tot))})</p>
+      <p class="detail">但し エアコン追加工事代として</p><p class="detail">${off ? `内訳 現金 ${yen(tot - off)}・買取代金との差し引き ${yen(off)}` : '現金にて領収いたしました'}</p>${x.pre[it.t] ? '<p class="detail">工事の前にお預かりいたしました(工事は後日)</p>' : ''}<p class="detail">株式会社AiCON 担当 ${esc(me().name)}</p><p class="registration">AiCONは適格請求書発行事業者の登録をしておりません</p></section>`; }).join('');
   const paperK = k ? `<section class="paper"><h3>買取代金</h3><p class="paper-amount">${yen(p.K)}</p><ul class="sum">${k.x.units.map((u, i) => `<li><span>${yen(u.price)}</span>${i + 1}台目 ${esc(u.maker)} ${esc(u.model)}<em class="plain">${esc(['室内機', '室外機', 'リモコン'].filter(z => u.parts[z]).join('・'))}${u.year ? '・' + u.year + '年製' : ''}</em></li>`).join('')}</ul>
       <p class="detail">${t ? (p.off === p.K ? '追加工事代のお支払いに充当いたしました(現金でのお支払いはございません)' : `うち ${yen(p.off)} は追加工事代のお支払いに充当し、現金にて ${yen(p.K - p.off)} をお支払いいたしました`) : '現金にてお支払いいたしました'}</p><p class="detail">買い手 ${esc((C.buyer || {}).name || '株式会社AR')}</p>
       <div class="oath"><b>私は、以下の内容を確認し、すべてに同意します。</b>${(C.oath || []).map(z => `<p>・${esc(z)}</p>`).join('')}</div>
@@ -826,13 +1026,23 @@ function renderOkaikei() {
     <p class="small muted">${t ? (x.now ? '領収書の控えを今すぐメールで送ります。' : hasCheck ? '領収書の控えは、作業完了チェック表といっしょに1通のメールで届きます。' : '領収書の控えは、「これで終わる」を押した時に1通のメールで届きます。') : ''}${k ? '買取の控えは、株式会社ARから別のメールで届きます。' : ''}</p></section></div>` + foot('oksend', label, ok);
   bindMail(d);
 }
+function bindOkPre(d) { document.querySelectorAll('[data-okpre]').forEach(el => { el.onchange = () => { d.x.pre[el.dataset.okpre] = el.checked; saveDraft('okaikei', d); render(); }; }); }
 function okSubmit() {
   if (busy) return;
   const d = cur, x = d.x, p = okParts(), at = new Date().toISOString();
   if (!x.snap || x.snap.T !== p.T || x.snap.K !== p.K) { d.stage = 'staff'; saveDraft('okaikei', d); toast('中身が変わったので、お会計をやり直します'); return render(); }
   const rec = { id: d.t, tsuika: p.T, kaitori: p.K, net: p.net, at: at, paidAt: x.paidAt || at };
-  if (p.t) { const t = p.t; t.x.received = p.T - p.off; t.x.shown = true; t.x.now = !!x.now; t.x.paidAt = rec.paidAt; t.x.okaikei = rec; if (p.k && p.off) t.x.consentSign = d.sign; t.email = d.email; t.emailEdited = d.email !== (C.email || ''); saveDraft('tsuika', t); if (!queue('tsuika', t)) return; }
+  // 追加は同意の記録と同じ通し札で送る(窓口は同じ行・同じ番号の続きにする。額と品目は同意の記録が正)
+  for (const it of p.today) {
+    const a = it.local, ag = it.ag || {}, off = p.offs[it.t] || 0, tot = +it.total || 0;
+    const d2 = { t: it.t, doc: 'tsuika', signedAt: (a && a.signedAt) || at, signer: a ? a.signer : '', signerName: a ? a.signerName : '', sign: a ? a.sign : '', email: d.email, emailEdited: d.email !== (C.email || ''), more: a ? !!a.more : true, fix: a ? !!a.fix : false,
+      x: { mode: 'paid', unit: +it.unit || 0, lines: a ? a.lines : ag.lines || [], discount: a ? a.discount : ag.discount || { amount: 0, why: '' }, priceVer: a ? a.priceVer : ag.priceVer || '', agreedAt: it.agreedAt || (a && a.agreedAt) || '',
+        received: tot - off, shown: true, now: !!x.now, paidAt: rec.paidAt, okaikei: Object.assign({}, rec, { part: tot, off: off }), consentSign: off ? d.sign : undefined,
+        addressee: x.addressee || '', addresseeEdited: (x.addressee || '') !== (C.name || ''), prepay: !!x.pre[it.t], replaces: (a && a.replaces) || undefined } };
+    if (!queue('tsuika', d2, { noDraft: true, amount: tot })) return;
+  }
   if (p.k) { const k = p.k; k.x.handedAt = rec.paidAt; k.x.pen = true; k.x.okaikei = rec; k.sign = d.sign; k.strokes = d.strokes; k.signAspect = d.signAspect; k.signer = 'ご本人'; k.signedAt = d.signedAt || at; k.marked = d.marked; k.email = d.email; k.emailEdited = d.email !== (C.email || ''); saveDraft('kaitori', k); if (!queue('kaitori', k)) return; }
+  ls.set('gs_defer_' + P, { at: at, ts: p.later.map(it => it.t) });
   ls.set('gs_okaikei_' + P, okRecs().concat([{ at: at, T: p.T, K: p.K, net: p.net }]).slice(-10));
   ls.del(kd('okaikei'));
   view = 'docs'; cur = null;
@@ -841,6 +1051,64 @@ function okSubmit() {
   flush().then(() => { if (!stillWaiting(d.t)) return; const left = outbox().filter(z => z.p === P && !z.hold).length;
     app.innerHTML = `<div class="view center"><h1 class="title">${left ? '送信待ちに入れました' : '受け付けました'}</h1><p class="muted">${left ? '電波が戻ると送ります。' : 'お会計を記録しました。'}次は${steps().indexOf('check') >= 0 ? '④作業完了チェック表' : '「これで終わる」'}です。</p><button class="btn ghost" data-act="back">今日やることへ</button></div>`; });
 }
+// 今日はここまで(日延べ): 今日の書類をお客様へ1通で送って閉じる(窓口の「これで終わる」と同じ)。残りは次の訪問で同じリンクから
+async function doNobi() {
+  const rem = remain();
+  if (!confirm('今日はここまでにしますか。今日の書類をお客様へ送って閉じます。' + (rem.length ? '\n残り: ' + rem.join('・') : ''))) return;
+  if (outbox().some(z => z.p === P)) { toast('送信待ちがあります。電波のある所で、先に送ってください'); return flush(); }
+  if (!navigator.onLine) { toast('電波のある所で押してください'); return; }
+  let r; try { r = await call({ a: 'owari', p: P, k: K, v: APP_VER }, 120000); } catch (e) { toast('窓口に届きません。もう一度押してください'); return; }
+  if (!r || !r.ok) { toast((r && r.error) || '送れませんでした'); return; }
+  ls.set('gs_owari_' + P, new Date().toISOString());
+  app.innerHTML = `<div class="view center"><h1 class="title">今日はここまでにしました</h1><p class="muted">${r.n ? '今日の書類を1通のメールでお客様へ送りました。' : '今日の書類のメールは、もう送ってあります。'}</p>
+    ${rem.length ? `<div class="card"><p><b>残り</b></p><p>${esc(rem.join('・'))}</p></div>` : ''}<p class="muted">次の訪問の日に、同じリンクを開いてください。Notionの「完了」は、全部の台が済んでから押します。</p><button class="btn ghost" data-act="back">今日やることへ</button></div>`;
+}
+// 追加の1つを見る・直す・取りやめる(同意ずみ)/先払いを返す(作業がまだの時)
+function openItem(t) { if (!me().name) { needName = true; return renderDocs(); } if (!tsItems().some(z => z.t === t)) return; cur = { doc: 'tsitem', it: t, x: { cancelWhy: '' } }; view = 'tsitem'; render(); window.scrollTo(0, 0); }
+function renderItem() {
+  const it = tsItems().find(z => z.t === cur.it), x = cur.x;
+  if (!it) { view = 'docs'; return renderDocs(); }
+  const lines = it.local ? it.local.lines : it.ag ? it.ag.lines : [];
+  const lis = lines.map(l => { const a = l.amount != null && l.amount !== '' ? +l.amount : lineAmount(l); const nm = l.kind === 'free' ? l.name : (priceOf(l.id) || {}).name || l.name; return `<li><span>${a == null ? '' : yen(a)}</span>${esc(nm || '')}${+l.qty > 1 ? ' ×' + l.qty : ''}</li>`; }).join('');
+  let body = `<div class="bar-top"><button class="link" data-act="back">‹ 今日やること</button></div>`;
+  if (it.mode === 'paid' && workLeftOf(it) && !it.wait) {
+    body += `<h1 class="title">${esc(tsShort(it.unit))}を取りやめる</h1><div class="card"><p>先にお預かりした <b>${yen(it.total)}</b> をお返しします。</p><p class="small muted">元の領収書 ${esc(it.no || '')}(${esc(md(it.at))})</p></div>
+      <p class="small muted">その場でお返しする時は、返金証明書を書いて、お客様に受け取りのご署名をいただきます。電話で取りやめになった時は、カスタマーがお返しします。</p>`;
+    app.innerHTML = `<div class="view">${head()}${body}</div>` + foot('tsrefund', '返金証明書を書く(' + yen(it.total) + ')', true);
+    return;
+  }
+  if (it.mode !== 'agreed' || it.wait === 'hold') { // お会計ずみの追加を直す = 訂正版(前の形のまま)
+    body += `<h1 class="title">${esc(tsLong(it.unit))}</h1><div class="card"><p>${esc(tsItemLabel(it))}${it.no ? ` <small>${esc(it.no)}</small>` : ''}</p>${lis ? `<ul class="sum">${lis}</ul>` : ''}</div>`;
+    app.innerHTML = `<div class="view">${head()}${body}</div>` + (it.mode === 'paid' && !it.wait ? foot('tsrefix', '訂正として作り直す', true) : foot('', '送信待ちです。電波が戻ると送ります', false));
+    return;
+  }
+  body += `<h1 class="title">${esc(tsLong(it.unit))}</h1><div class="card"><p><b>同意ずみ ${yen(it.total)}</b>・お会計まだ</p><p class="small muted">${esc(md(it.agreedAt || it.at))} ${esc(hm(it.agreedAt || it.at))} ${esc(it.by || '')} がお客様の同意をもらいました</p>${lis ? `<ul class="sum">${lis}</ul>` : ''}</div>
+    <div class="btns"><button class="btn ghost" data-act="tsfix" data-t="${esc(it.t)}">中身を直す(署名をもらい直します)</button></div>
+    <section class="sec"><h2 class="h2">取りやめ(お客様の申し出・現金が無い時)</h2><p class="small muted">現金が無い・足りない時は、カスタマーへ電話してください。カスタマーが請求のリンクを送ります。</p>${inp('x.cancelWhy', x.cancelWhy, { ph: '取りやめの理由(必ず)', keep: 1, re: 1 })}
+    ${x.cancelWhy.trim() ? '<div class="btns"><button class="btn ghost" data-act="tscancel2">取りやめにする(現金なし・カスタマーへ)</button></div>' : '<p class="small muted">理由を書くと、取りやめのボタンが出ます。</p>'}</section>`;
+  app.innerHTML = `<div class="view">${head()}${body}</div>` + foot('back', '今日やることに戻る', true);
+}
+// 同意ずみの追加の中身を直す: 前の品目で新しい下書きを作り、署名をもらい直す(窓口は前の同意の記録を取り消しにする)
+function fixItem(t) {
+  const it = tsItems().find(z => z.t === t); if (!it) return;
+  if (!me().name) { needName = true; return renderDocs(); }
+  if (tsDraft() && !confirm('書きかけの追加があります。消して、こちらを直しますか')) return;
+  const a = it.local, ag = it.ag || {}, src = a ? a.lines : ag.lines || [], dc = a ? a.discount : ag.discount || {};
+  const d = newDraft('tsuika');
+  d.x.mode = 'paid'; d.x.unit = NU() > 1 ? String(+it.unit || 0) : 0; d.x.replaces = it.t; d.more = true; d.email = (a && a.email) || C.email || '';
+  d.x.lines = src.map(l => l.kind === 'free' ? { kind: 'free', name: l.name, amount: l.amount == null ? '' : l.amount, why: l.why || '', photo: '' } : { kind: 'list', id: l.id, qty: +l.qty || 1, unitPrice: (priceOf(l.id) || {}).price == null && l.unitPrice != null ? l.unitPrice : '', why: l.why || '', dup: !!l.dup });
+  d.x.discount = { amount: +dc.amount ? dc.amount : '', why: dc.why || '' };
+  cur = d; saveDraft('tsuika', d); view = 'tsuika'; render(); window.scrollTo(0, 0);
+}
+function cancelItem() {
+  const it = tsItems().find(z => z.t === cur.it); if (!it) return;
+  if (!confirm('この追加を取りやめにして記録しますか(お客様にメールは出ません)')) return;
+  const a = it.local, ag = it.ag || {}, at = new Date().toISOString();
+  const d2 = { t: it.t, doc: 'tsuika', signedAt: (a && a.signedAt) || at, signer: a ? a.signer : '', signerName: a ? a.signerName : '', sign: a ? a.sign : '', email: (a && a.email) || C.email || '', more: a ? !!a.more : true, fix: a ? !!a.fix : false,
+    x: { mode: 'cancel', cancelWhy: cur.x.cancelWhy.trim(), unit: +it.unit || 0, lines: a ? a.lines : ag.lines || [], discount: a ? a.discount : ag.discount || { amount: 0, why: '' }, priceVer: a ? a.priceVer : ag.priceVer || '', agreedAt: it.agreedAt || '', replaces: (a && a.replaces) || undefined } };
+  if (!queue('tsuika', d2, { noDraft: true, amount: +it.total || 0 })) return;
+  view = 'docs'; cur = null; render(); toast('取りやめを記録しました'); flush();
+}
 // 再訪: 「これで終わる」= たまった書類のメールを1通で送る合図(総括の決め12/16)
 async function doOwari() {
   if (outbox().some(z => z.p === P)) { toast('送信待ちがあります。電波のある所で、先に送ってください'); return flush(); }
@@ -848,6 +1116,17 @@ async function doOwari() {
   let r; try { r = await call({ a: 'owari', p: P, k: K, v: APP_VER }, 120000); } catch (e) { toast('窓口に届きません。もう一度押してください'); return; }
   if (!r || !r.ok) { toast((r && r.error) || '送れませんでした'); return; }
   ls.set('gs_owari_' + P, new Date().toISOString()); render(); toast(r.n ? '書類のメールを送りました' : '送るメールはありませんでした');
+}
+// 同意の署名をもらった追加を「同意ずみの一覧」へ移し、窓口へ同意の記録を送る(メールもPDFも出ない・お会計の時に同じ通し札で続きを送る)
+function agreeToList(d) {
+  const x = d.x, T = MONEY.tsuika.total(x), now = new Date().toISOString();
+  const item = { t: d.t, unit: NU() > 1 ? +x.unit || 0 : 0, lines: JSON.parse(JSON.stringify(x.lines)), discount: Object.assign({}, x.discount), total: T, agreedAt: x.agreedAt || d.signedAt || now, by: me().name,
+    signer: d.signer, signerName: d.signerName || '', sign: d.sign, signedAt: d.signedAt || x.agreedAt || now, email: d.email, emailEdited: !!d.emailEdited, priceVer: x.priceVer, more: !!d.more, fix: !!d.fix, replaces: x.replaces || '', savedAt: now };
+  ls.set('gs_agreed_' + P, agreedLocal().filter(z => z.t !== d.t && z.t !== item.replaces).concat([item]));
+  const rec = JSON.parse(JSON.stringify(d)); rec.x.mode = 'agreed'; rec.x.unit = item.unit; rec.x.agreedAt = item.agreedAt; rec.signedAt = item.signedAt;
+  if (!queue('tsuika', rec, { noDraft: true, amount: T })) return false;
+  ls.del(kd('tsuika'));
+  return true;
 }
 // ①②の「なし」は、その場で記録する(あとで「直す」から「あり」にもできる)
 function answerNone(doc) {
@@ -873,7 +1152,8 @@ document.addEventListener('click', e => {
     case 'tsmode': x.mode = b.dataset.v; return go();
     case 'tsnone': x.mode = 'none'; d.signedAt = now(); return submit();
     case 'tsedit': clearSign(d); x.stage = 'edit'; x.agreedAt = ''; return go();
-    case 'tsagree': { const T = MONEY.tsuika.total(x); if (T >= 100000 && !confirm('合計が10万円以上です。カスタマーに電話しましたか')) return; x.agreedAt = d.signedAt || now(); x.stage = 'agreed'; saveDraft(d.doc, d); view = 'docs'; render(); window.scrollTo(0, 0); toast('同意をもらいました。作業のあと、③お会計へ'); return; }
+    case 'tsagree': { const T = MONEY.tsuika.total(x); if (T >= 100000 && !confirm('合計が10万円以上です。カスタマーに電話しましたか')) return; x.agreedAt = d.signedAt || now();
+      if (!agreeToList(d)) return; view = 'docs'; cur = null; render(); window.scrollTo(0, 0); toast('同意をもらいました。作業のあと、③お会計へ'); flush(); return; }
     case 'tscancel': if (!confirm('この追加を取りやめにして記録しますか(お客様にメールは出ません)')) return; x.mode = 'cancel'; return submit();
     case 'hksigned': x.stage = 'signed'; view = 'henkin'; return go();
     case 'hkhand': x.handedAt = now(); x.stage = 'receipt'; return go();
@@ -901,6 +1181,17 @@ document.addEventListener('click', e => {
   if (a === 'okaikei') return openOkaikei();
   if (a === 'owari') return doOwari();
   if (a === 'testreset') return doTestReset();
+  if (a === 'tsitem') return openItem(b.dataset.t);
+  if (a === 'tsfix') return fixItem(b.dataset.t);
+  if (a === 'tsgo') { const g = goMap(); g[b.dataset.t] = new Date().toISOString(); ls.set('gs_go_' + P, g); return render(); }
+  if (a === 'tscancel2') return cancelItem();
+  if (a === 'tsrefund') { const it = tsItems().find(z => z.t === cur.it); return it ? openDoc('henkin', { refund: it }) : render(); }
+  if (a === 'tsrefix') { const it = tsItems().find(z => z.t === cur.it); if (!it || !confirm('この追加(' + (it.no || '') + ')を訂正として作り直しますか')) return; if (tsDraft() && !confirm('書きかけの追加があります。消して、こちらを直しますか')) return; const dd = newDraft('tsuika'); dd.fix = true; dd.x.mode = 'paid'; dd.x.unit = NU() > 1 ? String(+it.unit || 0) : 0; cur = dd; saveDraft('tsuika', dd); view = 'tsuika'; return render(); }
+  if (a === 'oksel') { d.x.sel[b.dataset.t] = b.dataset.v === '1'; saveDraft('okaikei', d); return render(); }
+  if (a === 'okdefer') { const p = okParts(); ls.set('gs_defer_' + P, { at: new Date().toISOString(), ts: p.later.map(it => it.t) }); ls.del(kd('okaikei')); view = 'docs'; cur = null; render(); toast('今日はいただきません。同意ずみのまま残ります'); return; }
+  if (a === 'nobi') return doNobi();
+  if (a === 'ktopen') return openDoc('kaitori', { mode: 'buy' });
+  if (a === 'cku') { const u = +b.dataset.u, us = d.units || []; d.units = us.indexOf(u) >= 0 ? us.filter(z => z !== u) : us.concat([u]).sort((p1, p2) => p1 - p2); clearSign(d); saveDraft('check', d); return render(); }
   if (a === 'okgo') { const p = okParts(); d.stage = 'cust'; d.x.snap = { T: p.T, K: p.K }; d.x.paidAt = new Date().toISOString(); d.x.help = ''; saveDraft('okaikei', d); render(); window.scrollTo(0, 0); return; }
   if (a === 'okback') { d.stage = 'staff'; saveDraft('okaikei', d); render(); return; }
   if (a === 'okhelp') { d.x.help = d.x.help === b.dataset.v ? '' : b.dataset.v; saveDraft('okaikei', d); return render(); }
