@@ -132,11 +132,14 @@ async function start() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) flush(); });
   setInterval(flush, 30000);
 }
+let loading = false;
 async function load() {
   if (!navigator.onLine) { if (!C) msg('電波がありません', 'この案件はまだ一度も開いていないので、ここでは書けません。予備の紙で書いてください。'); else render(); return; }
   let r;
+  loading = true; if (C) render();
   try { r = await call({ a: 'case', p: P, k: K, v: APP_VER }, 20000); }
-  catch (e) { if (!C) msg('窓口に届きません', '電波の良い所で開き直すか、予備の紙で書いてください。'); else render(); return; }
+  catch (e) { loading = false; if (!C) msg('窓口に届きません', '電波の良い所で開き直すか、予備の紙で書いてください。'); else render(); return; }
+  loading = false;
   if (r.stop) return msg('今日は予備の紙で書いてください', r.error || '画面を止めています。', true);
   if (!r.ok) { if (r.code === 'link') { ls.del(kc); return msg('開けません', r.error); } if (!C) return msg('開けません', r.error); render(); return; }
   if (r.screenOk && r.screenOk.indexOf(APP_VER) < 0) updateApp();
@@ -167,7 +170,7 @@ function head() {
   const ob = outbox(), mine = ob.filter(x => x.p === P), other = ob.filter(x => x.p !== P);
   const ban = [];
   if (C.test) ban.push(`<div class="ban test">試し中: メールはお客様に届かず、社内に届きます</div>`);
-  if (!fresh) ban.push(`<div class="ban warn">電波がありません。${esc((C.at || '').slice(5, 16))} に覚えた中身です</div>`);
+  if (!fresh) ban.push(navigator.onLine && loading ? `<div class="ban wait">最新の中身を読んでいます…(数秒かかることがあります)</div>` : `<div class="ban warn">電波がありません。${esc((C.at || '').slice(5, 16))} に覚えた中身です</div>`);
   if (other.length) ban.push(`<div class="ban warn">ほかの案件の送信待ちが ${other.length}件あります(${esc(other.map(x => x.label).join('・'))})。電波のある所でこの画面を開いておいてください</div>`);
   if (mine.length) ban.push(`<div class="ban wait">この案件の送信待ち ${mine.length}件。電波が戻ると送ります<button class="link" data-act="flush">今送る</button></div>`);
   return `<header class="case"><div class="case-no">${esc(C.no ? 'ご注文 #' + C.no : C.draft ? '下書き ' + C.draft : '番号なし')}<span>${esc(C.kind)}</span></div>
@@ -246,7 +249,7 @@ function renderDocs() {
   if (!C.write || !C.docs.length) { app.innerHTML = `<div class="view">${head()}${body}${escapeHtmlBlock(inApp())}</div>`; return; }
   const ss = steps(), sts = ss.map(stepSt), done = ss.map((s, i) => isDoneSt(s, sts[i]));
   const nextI = done.indexOf(false), all = nextI < 0;
-  if (all && !ob.length) return renderFinish(ss, sts);
+  if (all && !ob.length && fresh) return renderFinish(ss, sts); // 端末が覚えていた古い中身では「全部終わり」を出さない(12/18 嵐さんの試しの前に、前の試しの「全部終わり」が出た)
   if (fresh && !(C.staff || []).length) body += `<div class="card warn"><p>この案件の「担当」が空です。先にNotionで担当に自分を入れてください。</p></div>`;
   body += personHtml();
   const nDone = done.filter(Boolean).length;
