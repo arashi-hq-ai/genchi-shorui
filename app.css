@@ -360,3 +360,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .finish-edit .finish-value { margin-left: auto; color: var(--green-ink); }
 .finish-edit .check { flex-basis: 18px; width: 18px; height: 18px; }
 .finish-edit .check::after { top: 4px; left: 6px; width: 5px; height: 8px; }
+
+/* 料金表から続けて足す(12/18) */
+.pick-list .added { color: var(--green-ink); font-weight: 600; }
+#toast { z-index: 60; }

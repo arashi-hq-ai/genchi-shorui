@@ -521,18 +521,35 @@ function linesHtml(base, lines, blankOk) {
 }
 // 料金表から選ぶ(よく使う順・言葉で探す)
 let pickBase = '', pickQ = '';
+// 言葉で探す時は、空白・中黒・全角半角・ひらがなとカタカナの違いを見ない(12/18 嵐さん「配管延長で出てこない・スペース入れないといけない」)
+const pickNorm = t => String(t || '').normalize('NFKC').replace(/[\s　・･]/g, '').replace(/[ぁ-ゖ]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60)).toLowerCase();
 function picker() {
   // ⛔ 打つたびに欄ごと作り直すと、日本語の変換の途中が壊れる(12/16 嵐さんのiPhoneで「コンセント」が「んんこ」になった)。欄は1回だけ作り、一覧だけを入れ替える
+  // 押しても閉じない(12/18 嵐さん「一個項目押すとまた戻ってがめんどくさい」)。続けて足し、「足し終わった」で閉じる。同じ品目をもう一度押すと数が増える
   const sh = $('#sheet'); sh.hidden = false; document.body.classList.add('lock');
-  sh.innerHTML = `<div class="pick"><div class="pick-top"><input id="pq" type="search" enterkeyhint="search" autocomplete="off" placeholder="言葉で探す(例 カバー・延長)" value="${esc(pickQ)}"><button class="btn ghost" data-pk="close">閉じる</button></div><div class="pick-list" id="plist"></div></div>`;
-  const list = () => { const q = pickQ.trim(), xs = (C.prices || []).filter(x => !q || (x.name + x.cat).indexOf(q) >= 0);
-    $('#plist').innerHTML = xs.map(x => `<button class="row" data-pk="add" data-id="${x.id}"><span>${esc(x.name)}<small>${esc(x.cat)}</small></span><span class="st">${x.price == null ? '現場で決める' : yen(x.price) + ' / ' + esc(x.unit)}</span></button>`).join('') || '<p class="muted">見つかりません。「料金表に無い物」で足してください</p>'; };
+  sh.innerHTML = `<div class="pick"><div class="pick-top"><input id="pq" type="search" enterkeyhint="search" autocomplete="off" placeholder="言葉で探す(例 配管延長・カバー)" value="${esc(pickQ)}"><button class="btn" data-pk="close" id="pkdone">閉じる</button></div><div class="pick-list" id="plist"></div></div>`;
+  const counts = () => { const c = {}; (getPath(cur, pickBase) || []).forEach(l => { if (l.kind !== 'free') c[l.id] = (c[l.id] || 0) + (+l.qty || 1); }); return c; };
+  const list = () => {
+    const toks = pickQ.split(/[\s　]+/).map(pickNorm).filter(Boolean), cn = counts();
+    const xs = (C.prices || []).filter(x => { const h = pickNorm(x.name + x.cat); return toks.every(t => h.indexOf(t) >= 0); });
+    $('#plist').innerHTML = xs.map(x => `<button class="row" data-pk="add" data-id="${x.id}"><span>${esc(x.name)}<small>${esc(x.cat)}${cn[x.id] ? `<b class="added"> 足しました ×${cn[x.id]}</b>` : ''}</small></span><span class="st">${x.price == null ? '現場で決める' : yen(x.price) + ' / ' + esc(x.unit)}</span></button>`).join('') || '<p class="muted">見つかりません。「料金表に無い物」で足してください</p>';
+    const n = Object.keys(cn).reduce((t, k) => t + cn[k], 0); $('#pkdone').textContent = n ? '足し終わった' : '閉じる';
+  };
   const pq = $('#pq'); let composing = false;
   pq.addEventListener('compositionstart', () => { composing = true; });
   pq.addEventListener('compositionend', () => { composing = false; pickQ = pq.value; list(); });
   pq.addEventListener('input', e => { if (composing || e.isComposing) return; pickQ = pq.value; list(); });
   list();
-  sh.onclick = e => { const b = e.target.closest('[data-pk]'); if (!b) return; if (b.dataset.pk === 'add') { const arr = getPath(cur, pickBase); const l = { kind: 'list', id: b.dataset.id, qty: 1, unitPrice: '', why: '' }; l.dup = isDup(l); arr.push(l); clearSignIfAny(); saveDraft(cur.doc, cur); } closeSheet(); render(); };
+  sh.onclick = e => {
+    const b = e.target.closest('[data-pk]'); if (!b) return;
+    if (b.dataset.pk === 'add') {
+      const arr = getPath(cur, pickBase), it = priceOf(b.dataset.id), same = arr.find(l => l.kind !== 'free' && l.id === b.dataset.id && (!it || it.price != null));
+      if (same) same.qty = Math.min(99, (+same.qty || 1) + 1);
+      else { const l = { kind: 'list', id: b.dataset.id, qty: 1, unitPrice: '', why: '' }; l.dup = isDup(l); arr.push(l); }
+      clearSignIfAny(); saveDraft(cur.doc, cur); list(); return;
+    }
+    closeSheet(); render();
+  };
 }
 function closeSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = ''; sh.onclick = null; document.body.classList.remove('lock'); }
 function clearSignIfAny() { if (cur.sign || (cur.strokes || []).length) { clearSign(cur); if (cur.x.stage) cur.x.stage = 'edit'; cur.x.agreedAt = ''; } }
